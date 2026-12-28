@@ -1,7 +1,20 @@
+import { getBrandingPreviewCss, type SiteBranding } from './branding'
+import { extractFontFamilyName, getGoogleFontImportRule } from './googleFonts'
 import { getLogoFont, renderSiteLogoHtml, type LogoPairRequest, type SiteLogo } from './logoStudio'
+import {
+  getModulesPreviewCss,
+  MODULES_PREVIEW_SCRIPT,
+  normalizeModule,
+  renderModulePageHtml,
+  type ModuleType,
+  type PendingBuildPlan,
+  type SiteArchetype,
+  type SiteBuildPhase,
+  type SiteModule,
+} from './modules'
 import { MOTION_CSS, MOTION_SCRIPT } from './motionRuntime'
 
-export type SectionId = 'hero' | 'journeys' | 'about'
+export type SectionId = 'hero' | 'journeys' | 'about' | 'pricing' | 'testimonials' | 'faq'
 export type HeroBlockId = 'kicker' | 'title' | 'subtitle' | 'cta'
 
 export type TripItem = {
@@ -12,6 +25,38 @@ export type TripItem = {
   alt: string
   body: string
   imageIndex: number
+}
+
+export type PricingPlan = {
+  id: string
+  name: string
+  price: string
+  cadence: string
+  description: string
+  features: string[]
+  cta: string
+  highlighted?: boolean
+}
+
+export type TestimonialItem = {
+  id: string
+  quote: string
+  author: string
+  role: string
+}
+
+export type FaqItem = {
+  id: string
+  question: string
+  answer: string
+}
+
+export type SitePage = {
+  id: string
+  name: string
+  slug: string
+  sections: SectionId[]
+  moduleId?: string
 }
 
 export type ScrollAnimationType = 'none' | 'fade-up' | 'fade-in' | 'zoom-in' | 'slide-left' | 'parallax'
@@ -34,8 +79,11 @@ export type ElementAnimation = {
 export type ElementStyle = {
   color?: string
   backgroundColor?: string
+  fontFamily?: string
   fontSize?: string
   fontWeight?: string
+  fontStyle?: 'normal' | 'italic'
+  textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize'
   letterSpacing?: string
   lineHeight?: string
   opacity?: string
@@ -43,9 +91,14 @@ export type ElementStyle = {
   aspectRatio?: string
   objectFit?: 'cover' | 'contain'
   padding?: string
+  margin?: string
+  minHeight?: string
   borderRadius?: string
   textAlign?: 'left' | 'center' | 'right'
   gridColumns?: '1' | '2' | '3'
+  width?: string
+  height?: string
+  transform?: string
   animation?: ElementAnimation
 }
 
@@ -63,10 +116,21 @@ export type Site = {
   sections: SectionId[]
   heroOrder: HeroBlockId[]
   journeys: TripItem[]
+  pricing?: PricingPlan[]
+  testimonials?: TestimonialItem[]
+  faq?: FaqItem[]
+  pages?: SitePage[]
+  activePageId?: string
   textOverrides: Record<string, string>
   styles: Record<string, ElementStyle>
   mediaOverrides: Record<string, MediaOverride>
+  linkOverrides?: Record<string, string>
   logo?: SiteLogo | null
+  branding?: SiteBranding
+  modules?: SiteModule[]
+  buildPhase?: SiteBuildPhase
+  archetype?: SiteArchetype
+  buildPlan?: PendingBuildPlan
 }
 
 export type SelectedElement = {
@@ -82,14 +146,96 @@ export type SelectedElement = {
 }
 
 export type Version = { site: Site; label: string; time?: string; published?: boolean }
+export type VisualABTest = {
+  targetId: string
+  targetLabel: string
+  batch: number
+  selected?: 'A' | 'B'
+}
+
+export type TodoStepStatus = 'pending' | 'in_progress' | 'done' | 'waiting' | 'failed'
+
+export type TodoStepItem = {
+  label: string
+  status: TodoStepStatus
+  detail?: string
+  durationMs?: number
+  error?: string
+}
+
+export type PlanReviewData = {
+  title: string
+  summary: string
+  intent: 'new-site' | 'add-module' | 'edit'
+  originalPrompt: string
+  targetModuleType?: ModuleType
+  scopeItems: Array<{ label: string; detail: string }>
+  decisions: Array<{ question: string; answer: string }>
+  plannedSteps: string[]
+  status: 'pending' | 'approved' | 'dismissed'
+  clarifyMsgIndex?: number
+}
+
+export type RetryAction =
+  | { kind: 'edit'; prompt: string }
+  | {
+      kind: 'plan'
+      phase: 'auto' | 'review' | 'build'
+      intent: 'new-site' | 'add-module'
+      originalPrompt: string
+      targetModuleType?: ModuleType
+      answeredAssumptions?: Array<{ question: string; answer: string }>
+      clarifyMsgIndex?: number
+    }
+  | { kind: 'expand-graph'; msgIndex: number; choice: 'A' | 'B' }
+
 export type Message = {
   prompt: string
   reply: string
   target?: string
+  siteSnapshot?: Site
+  versionIndex?: number
   todo?: {
     steps: string[]
+    stepItems?: TodoStepItem[]
     thoughts: string[]
     durationMs: number
+    failed?: boolean
+    retryAction?: RetryAction
+  }
+  clarifyingQuestions?: Array<{
+    question: string
+    options: string[]
+    answered?: string
+    isCustom?: boolean
+    depNodeId?: string
+    detail?: string
+  }>
+  clarifySubmitted?: boolean
+  clarifyAction?: {
+    kind: 'new-site' | 'add-module'
+    originalPrompt: string
+    targetModuleType?: ModuleType
+  }
+  planReview?: PlanReviewData
+  retryAction?: RetryAction
+  deletedModule?: {
+    name: string
+    dependencyCount: number
+    undoVersionIndex: number
+  }
+  visualTest?: VisualABTest
+  imageTest?: {
+    targetId: string
+    targetLabel: string
+    prompt: string
+    aspectRatio: '16:9' | '4:3' | '1:1'
+    batch: number
+    loading?: boolean
+    error?: string
+    selected?: 'A' | 'B'
+    a?: { title: string; prompt: string; src: string }
+    b?: { title: string; prompt: string; src: string }
   }
   logoTest?: {
     request: LogoPairRequest
@@ -103,13 +249,26 @@ export type Message = {
   }>
   abChoices?: {
     selected: 'A' | 'B'
+    kind?: 'edit' | 'homepage'
+    locked?: boolean
+    scope?: AbTargetScope
+    plan?: PendingBuildPlan
     a: { title: string; summary: string; swatch?: string; site: Site }
     b: { title: string; summary: string; swatch?: string; site: Site }
   }
 }
+
+export type AbTargetScope = {
+  pageId: string
+  pageName: string
+  sectionId?: SectionId
+  sectionLabel: string
+  allowedElementIds?: string[]
+  isGlobalHomepage?: boolean
+}
 export type LogLevel = 'error' | 'warning' | 'info'
 export type LogFilter = 'all' | LogLevel
-export type LogEntry = { id: number; level: LogLevel; source: string; message: string; time: string }
+export type LogEntry = { id: number; level: LogLevel; source: string; message: string; time: string; depNodeId?: string }
 
 export const assets = ['alpine-hero.webp', 'journey-0.webp', 'journey-1.webp', 'journey-2.webp']
 
@@ -146,6 +305,19 @@ export const elementLabels: Record<string, string> = {
   'about-label': 'Our story eyebrow',
   'about-title': 'Our story heading',
   'about-body': 'Our story body',
+  'section-pricing': 'Pricing section',
+  'pricing-label': 'Pricing eyebrow',
+  'pricing-title': 'Pricing heading',
+  'pricing-subtitle': 'Pricing subtitle',
+  'pricing-grid': 'Pricing plans grid',
+  'section-testimonials': 'Testimonials section',
+  'testimonials-label': 'Testimonials eyebrow',
+  'testimonials-title': 'Testimonials heading',
+  'testimonials-grid': 'Testimonials grid',
+  'section-faq': 'FAQ section',
+  'faq-label': 'FAQ eyebrow',
+  'faq-title': 'FAQ heading',
+  'faq-list': 'FAQ list',
   footer: 'Footer section',
   'footer-brand': 'Footer brand',
   'footer-tagline': 'Footer tagline',
@@ -182,6 +354,87 @@ export const defaultTrips: TripItem[] = [
   },
 ]
 
+export const defaultPricing: PricingPlan[] = [
+  {
+    id: 'day',
+    name: 'Day Hike',
+    price: '$290',
+    cadence: 'per person',
+    description: 'Guided single-day alpine traverse for small groups.',
+    features: ['Certified local guide', 'Trail lunch & coffee', 'Small group (max 8)'],
+    cta: 'Reserve spot',
+  },
+  {
+    id: 'expedition',
+    name: 'Classic Expedition',
+    price: '$2,450',
+    cadence: '7–8 days',
+    description: 'Our signature week-long hut-to-hut and trail journeys.',
+    features: ['All mountain huts & stays', 'Daily breakfasts & dinners', 'Gear checklist & support'],
+    cta: 'Book expedition',
+    highlighted: true,
+  },
+  {
+    id: 'private',
+    name: 'Private Charter',
+    price: '$6,800',
+    cadence: 'up to 6 guests',
+    description: 'Custom itinerary designed around your team or family.',
+    features: ['Private lead guide', 'Flexible pace & dates', 'Door-to-trail transfers'],
+    cta: 'Plan charter',
+  },
+]
+
+export const defaultTestimonials: TestimonialItem[] = [
+  {
+    id: 'maya',
+    quote: 'The Dolomites route felt effortlessly paced. Every hut, meal, and sunrise ridge exceeded what we imagined.',
+    author: 'Maya Lin',
+    role: 'Dolomites · 2026',
+  },
+  {
+    id: 'jonas',
+    quote: 'Small enough to feel like friends, organized enough that we never worried about a single logistical detail.',
+    author: 'Jonas Berg',
+    role: 'Iceland Highlands · 2026',
+  },
+  {
+    id: 'elena',
+    quote: 'Our guide knew the quietest viewpoints in the Rockies. I came home exhausted in the best possible way.',
+    author: 'Elena Ruiz',
+    role: 'Canadian Rockies · 2026',
+  },
+]
+
+export const defaultFaq: FaqItem[] = [
+  {
+    id: 'fitness',
+    question: 'How fit do I need to be for a Northline trip?',
+    answer: 'Most journeys involve 4–7 hours of steady hiking per day. We share exact elevation and pacing notes before you book.',
+  },
+  {
+    id: 'group-size',
+    question: 'How large are your travel groups?',
+    answer: 'Every departure is capped at 10 travelers plus one or two local guides so trails stay quiet and personal.',
+  },
+  {
+    id: 'included',
+    question: 'What is included in the trip price?',
+    answer: 'Accommodations, local guiding, ground transfers during the route, and most meals are covered. Flights are separate.',
+  },
+  {
+    id: 'cancellation',
+    question: 'What if my plans change?',
+    answer: 'You can switch departure dates or cancel for a full credit up to 45 days before your trip begins.',
+  },
+]
+
+export const defaultPages: SitePage[] = [
+  { id: 'home', name: 'Home', slug: 'home', sections: ['hero', 'journeys'] },
+  { id: 'pricing', name: 'Pricing', slug: 'pricing', sections: ['pricing', 'faq'] },
+  { id: 'story', name: 'Our story', slug: 'story', sections: ['about', 'testimonials'] },
+]
+
 export const original: Site = {
   title: 'Go where you\nfeel alive.',
   subtitle: 'Small-group adventures to wild places, led by people who know them best.',
@@ -191,15 +444,63 @@ export const original: Site = {
   sections: ['hero', 'journeys'],
   heroOrder: ['kicker', 'title', 'subtitle', 'cta'],
   journeys: defaultTrips,
+  pricing: defaultPricing,
+  testimonials: defaultTestimonials,
+  faq: defaultFaq,
+  pages: defaultPages,
+  activePageId: 'home',
   textOverrides: {},
   styles: {},
   mediaOverrides: {},
+  linkOverrides: {},
+}
+
+export function normalizeSite(site: Site): Site {
+  const rawPages = Array.isArray(site.pages) && site.pages.length > 0 ? site.pages : undefined
+  const baseSections: SectionId[] = Array.isArray(site.sections) && site.sections.length > 0
+    ? [...site.sections]
+    : ['hero', 'journeys']
+  if (site.about && !baseSections.includes('about')) {
+    baseSections.push('about')
+  }
+  const pages: SitePage[] = rawPages
+    ? rawPages.map(p => ({ ...p, sections: Array.isArray(p.sections) ? [...p.sections] : [] }))
+    : [
+        { id: 'home', name: 'Home', slug: 'home', sections: baseSections },
+        { id: 'pricing', name: 'Pricing', slug: 'pricing', sections: ['pricing', 'faq'] },
+        { id: 'story', name: 'Our story', slug: 'story', sections: ['about', 'testimonials'] },
+      ]
+  const modules = Array.isArray(site.modules) ? site.modules.map(normalizeModule) : []
+  const activePageId = pages.some(p => p.id === site.activePageId) ? site.activePageId! : pages[0].id
+  return {
+    ...site,
+    pricing: Array.isArray(site.pricing) && site.pricing.length > 0 ? site.pricing : defaultPricing,
+    testimonials: Array.isArray(site.testimonials) && site.testimonials.length > 0 ? site.testimonials : defaultTestimonials,
+    faq: Array.isArray(site.faq) && site.faq.length > 0 ? site.faq : defaultFaq,
+    pages,
+    activePageId,
+    modules,
+    linkOverrides: site.linkOverrides ? { ...site.linkOverrides } : {},
+  }
+}
+
+export function getActivePage(site: Site): SitePage {
+  const normalized = normalizeSite(site)
+  return normalized.pages!.find(p => p.id === normalized.activePageId) ?? normalized.pages![0]
+}
+
+export function getActiveSections(site: Site): SectionId[] {
+  const page = getActivePage(site)
+  return page.sections
 }
 
 export const sectionLabels: Record<SectionId, string> = {
   hero: 'Hero',
   journeys: 'Journeys',
   about: 'Our story',
+  pricing: 'Pricing',
+  testimonials: 'Testimonials',
+  faq: 'FAQ',
 }
 
 export function getElementLabel(id: string): string {
@@ -216,6 +517,12 @@ export function getElementLabel(id: string): string {
     }
     return match[2] ? `${base} · ${partMap[match[2]]}` : `${base} card`
   }
+  if (id.startsWith('plan-')) return `Pricing · ${id.replace(/^plan-/, '')}`
+  if (id.startsWith('testimonial-')) return `Review · ${id.replace(/^testimonial-/, '')}`
+  if (id.startsWith('faq-item-')) return `FAQ · ${id.replace(/^faq-item-/, '')}`
+  if (id.startsWith('nav-page-')) return `Nav · ${id.replace(/^nav-page-/, '')}`
+  if (id.startsWith('section-mod-')) return `Module · ${id.replace(/^section-mod-/, '')}`
+  if (id.startsWith('mod-')) return `Module · ${id.replace(/^mod-/, '').replace(/-/g, ' ')}`
   return id
 }
 
@@ -225,12 +532,27 @@ export function getParentElementId(id: string): string | null {
   if (id === 'brand' || id === 'header-nav' || id === 'header-cta') return 'header'
   if (id.startsWith('nav-')) return 'header-nav'
   if (id === 'footer-brand' || id === 'footer-tagline' || id === 'footer-top') return 'footer'
-  if (id === 'section-hero' || id === 'section-journeys' || id === 'section-about') return 'main'
+  if (
+    id === 'section-hero' ||
+    id === 'section-journeys' ||
+    id === 'section-about' ||
+    id === 'section-pricing' ||
+    id === 'section-testimonials' ||
+    id === 'section-faq'
+  ) {
+    return 'main'
+  }
   if (id === 'hero-img' || id === 'hero-copy') return 'section-hero'
   if (id === 'hero-kicker' || id === 'hero-title' || id === 'hero-subtitle' || id === 'hero-cta') return 'hero-copy'
   if (id === 'journeys-head' || id === 'journeys-grid') return 'section-journeys'
   if (id === 'journeys-label' || id === 'journeys-title' || id === 'journeys-all') return 'journeys-head'
   if (id === 'about-label' || id === 'about-title' || id === 'about-body') return 'section-about'
+  if (id === 'pricing-label' || id === 'pricing-title' || id === 'pricing-subtitle' || id === 'pricing-grid') return 'section-pricing'
+  if (id.startsWith('plan-')) return 'pricing-grid'
+  if (id === 'testimonials-label' || id === 'testimonials-title' || id === 'testimonials-grid') return 'section-testimonials'
+  if (id.startsWith('testimonial-')) return 'testimonials-grid'
+  if (id === 'faq-label' || id === 'faq-title' || id === 'faq-list') return 'section-faq'
+  if (id.startsWith('faq-item-')) return 'faq-list'
   const cardChild = id.match(/^(card-[a-z0-9-]+?)-(img|place|name|details|body)$/)
   if (cardChild) return cardChild[1]
   if (/^card-[a-z0-9-]+$/.test(id)) return 'journeys-grid'
@@ -270,14 +592,24 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
 }
 
+function hasNonZeroSpacing(value?: string): boolean {
+  if (!value) return false
+  const matches = value.match(/-?\d+(?:\.\d+)?/g)
+  if (!matches) return false
+  return matches.some(n => Number(n) !== 0)
+}
+
 function styleAttr(style?: ElementStyle, extra = ''): string {
   const parts: string[] = []
   if (extra) parts.push(extra)
   const resolvedColor = style?.color ?? (style?.backgroundColor ? getReadableTextColor(style.backgroundColor) : undefined)
   if (resolvedColor) parts.push(`color:${resolvedColor}`)
   if (style?.backgroundColor) parts.push(`background:${style.backgroundColor}`)
+  if (style?.fontFamily) parts.push(`font-family:${style.fontFamily}`)
   if (style?.fontSize) parts.push(`font-size:${style.fontSize}`)
   if (style?.fontWeight) parts.push(`font-weight:${style.fontWeight}`)
+  if (style?.fontStyle) parts.push(`font-style:${style.fontStyle}`)
+  if (style?.textTransform) parts.push(`text-transform:${style.textTransform}`)
   if (style?.letterSpacing) parts.push(`letter-spacing:${style.letterSpacing}`)
   if (style?.lineHeight) parts.push(`line-height:${style.lineHeight}`)
   if (style?.opacity) parts.push(`opacity:${style.opacity}`)
@@ -285,12 +617,18 @@ function styleAttr(style?: ElementStyle, extra = ''): string {
   if (style?.aspectRatio) parts.push(`aspect-ratio:${style.aspectRatio}`)
   if (style?.objectFit) parts.push(`object-fit:${style.objectFit}`)
   if (style?.padding) parts.push(`padding:${style.padding}`)
+  if (style?.margin) parts.push(`margin:${style.margin}`)
+  if (style?.minHeight) parts.push(`min-height:${style.minHeight}`)
   if (style?.borderRadius) parts.push(`border-radius:${style.borderRadius}`)
   if (style?.textAlign) parts.push(`text-align:${style.textAlign}`)
   if (style?.gridColumns) {
     parts.push(`grid-template-columns:repeat(${style.gridColumns},minmax(0,1fr))`)
   }
+  if (style?.width) parts.push(`width:${style.width}`)
+  if (style?.height) parts.push(`height:${style.height}`)
+  if (style?.transform) parts.push(`transform:${style.transform}`)
   const styleText = parts.length ? ` style="${escapeHtml(parts.join(';'))}"` : ''
+  const insetAttr = hasNonZeroSpacing(style?.margin) ? ' data-inset="1"' : ''
   const anim = style?.animation
   const animParts: string[] = []
   if (anim?.scroll && anim.scroll !== 'none') {
@@ -306,80 +644,153 @@ function styleAttr(style?: ElementStyle, extra = ''): string {
     animParts.push(`data-anim-shader-intensity="${String(anim.shaderIntensity ?? 0.65)}"`)
     animParts.push(`data-anim-shader-speed="${escapeHtml(anim.shaderSpeed || 'medium')}"`)
   }
-  return styleText + (animParts.length ? ' ' + animParts.join(' ') : '')
+  return styleText + insetAttr + (animParts.length ? ' ' + animParts.join(' ') : '')
 }
 
-function editScript(selectedIdsInput: string[]) {
+function editScript(selectedIdsInput: string[], initialEnabled = true) {
   const safeSelected = JSON.stringify(selectedIdsInput)
   return `
 <style>
-  body.os-edit [data-el]{cursor:pointer;transition:outline-color .12s ease,opacity .12s ease}
-  body.os-edit [data-el]:hover{outline:1.5px dashed rgba(255,255,255,.55);outline-offset:2px}
-  body.os-edit [data-el="body"]:hover,
-  body.os-edit [data-el="main"]:hover,
-  body.os-edit [data-el="header"]:hover,
-  body.os-edit [data-el="footer"]:hover,
-  body.os-edit [data-section-id]:hover{outline-offset:-2px}
-  body.os-edit [data-el].os-selected{outline:2px solid #ffffff !important;outline-offset:2px}
-  body.os-edit [data-el="body"].os-selected,
-  body.os-edit [data-el="main"].os-selected,
-  body.os-edit [data-el="header"].os-selected,
-  body.os-edit [data-el="footer"].os-selected,
-  body.os-edit [data-section-id].os-selected{outline-offset:-2px}
-  body.os-edit [data-el].os-ancestor-preview{outline:1.5px dashed #e6f66a !important;outline-offset:-2px}
+  body.os-edit [data-el]{cursor:default;outline:none !important;transition:opacity .14s ease,background-color .14s ease}
+  body.os-edit [data-el]:hover{outline:none !important}
+  body.os-edit [data-el].os-selected{outline:none !important;box-shadow:none}
+  body.os-edit [data-el].os-ancestor-preview{outline:none !important;box-shadow:inset 0 0 0 9999px rgba(255,255,255,.07) !important}
+  body.os-edit [data-el].os-ancestor-preview.is-dark-tint{box-shadow:inset 0 0 0 9999px rgba(15,17,20,.07) !important}
   body.os-edit [data-section-id],
   body.os-edit [data-card-index],
-  body.os-edit [data-hero-row]{cursor:grab}
+  body.os-edit [data-hero-row]{cursor:default}
   body.os-edit [data-dragging="true"]{opacity:.42 !important;cursor:grabbing !important}
   body.os-edit [data-drop="before"]{box-shadow:0 -3px 0 0 #ffffff !important}
   body.os-edit [data-drop="after"]{box-shadow:0 3px 0 0 #ffffff !important}
   body.os-edit [data-card-index][data-drop="before"]{box-shadow:-3px 0 0 0 #ffffff !important}
   body.os-edit [data-card-index][data-drop="after"]{box-shadow:3px 0 0 0 #ffffff !important}
-  body.os-edit .os-tag{position:fixed;z-index:9998;pointer-events:none;background:#0f0f10;color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:6px;padding:2px 6px;font:600 10px/1.3 Inter,system-ui,sans-serif;letter-spacing:.03em;text-transform:uppercase;box-shadow:0 6px 20px rgba(0,0,0,.55);display:none;white-space:nowrap}
-  body.os-edit .os-crumb{position:fixed;z-index:10000;display:none;align-items:center;gap:2px;max-width:calc(100vw - 20px);overflow-x:auto;scrollbar-width:none;padding:3px;border-radius:999px;background:rgba(15,15,17,.94);color:#f5f5f5;border:1px solid rgba(255,255,255,.16);box-shadow:0 10px 28px rgba(0,0,0,.55),0 0 0 0 rgba(230,246,106,0);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:500 11px/1 Inter,system-ui,-apple-system,sans-serif;user-select:none;transform-origin:left center;transition:transform .22s cubic-bezier(.22,1,.36,1),box-shadow .24s ease,border-color .22s ease,background-color .22s ease;will-change:transform,box-shadow}
-  body.os-edit .os-crumb:hover,body.os-edit .os-crumb:focus-within{transform:translateY(-1px) scale(1.035);background:rgba(20,20,23,.97);border-color:rgba(230,246,106,.48);box-shadow:0 14px 34px rgba(0,0,0,.64),0 0 0 1px rgba(230,246,106,.18),0 0 22px rgba(230,246,106,.24)}
+  body.os-edit .os-hover-overlay{position:fixed;z-index:9995;pointer-events:none;background:rgba(255,255,255,.11);border:none;outline:none;box-shadow:none;opacity:0;transition:opacity .14s ease,background-color .14s ease}
+  body.os-edit .os-hover-overlay.is-dark-tint{background:rgba(15,17,20,.085)}
+  body.os-edit .os-hover-overlay.is-visible{opacity:1}
+  body.os-edit .os-corner-layer{position:fixed;inset:0;z-index:9997;pointer-events:none;display:none}
+  body.os-edit .os-corner-layer.is-visible{display:block}
+  body.os-edit .os-corner{position:fixed;width:16px;height:16px;margin:-8px 0 0 -8px;padding:0;border:none;background:transparent;pointer-events:auto;display:flex;align-items:center;justify-content:center;touch-action:none}
+  body.os-edit .os-corner::after{content:'';width:6px;height:6px;border-radius:999px;background:rgba(255,255,255,.55);transition:transform .12s ease,background-color .12s ease,opacity .12s ease;opacity:.75}
+  body.os-edit .os-corner.is-dark-tint::after{background:rgba(15,17,20,.48)}
+  body.os-edit .os-corner:hover::after,body.os-edit .os-corner.is-active::after{transform:scale(1.45);opacity:1;background:rgba(255,255,255,.95)}
+  body.os-edit .os-corner.is-dark-tint:hover::after,body.os-edit .os-corner.is-dark-tint.is-active::after{background:rgba(15,17,20,.88)}
+  body.os-edit .os-corner[data-corner="move"]{cursor:move}
+  body.os-edit .os-corner[data-corner="move"]::after{width:7px;height:7px}
+  body.os-edit .os-corner[data-corner="ne"]{cursor:nesw-resize}
+  body.os-edit .os-corner[data-corner="sw"]{cursor:nesw-resize}
+  body.os-edit .os-corner[data-corner="se"]{cursor:nwse-resize}
+  body.os-edit .os-geom-badge{position:fixed;z-index:10001;pointer-events:none;display:none;background:rgba(15,15,17,.9);color:#fff;border:none;border-radius:6px;padding:2px 7px;font:600 10px/1.35 Inter,system-ui,sans-serif;letter-spacing:.02em;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+  body.os-edit .os-snap-guide{position:fixed;z-index:9996;pointer-events:none;opacity:0;transition:opacity .08s ease;background:rgba(230,246,106,.55)}
+  body.os-edit .os-snap-guide.is-dark-tint{background:rgba(15,17,20,.38)}
+  body.os-edit .os-snap-guide.is-visible{opacity:1}
+  body.os-edit .os-snap-v{top:0;bottom:0;width:1px}
+  body.os-edit .os-snap-h{left:0;right:0;height:1px}
+  body.os-edit .os-tag{position:fixed;z-index:9998;pointer-events:none;background:rgba(15,15,17,.88);color:#fff;border:none;border-radius:6px;padding:2px 6px;font:600 10px/1.3 Inter,system-ui,sans-serif;letter-spacing:.03em;text-transform:uppercase;box-shadow:0 4px 16px rgba(0,0,0,.38);display:none;white-space:nowrap;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+  body.os-edit .os-crumb{position:fixed;z-index:10000;display:none;align-items:center;gap:2px;max-width:calc(100vw - 20px);overflow-x:auto;scrollbar-width:none;padding:2px;border-radius:999px;background:rgba(15,15,17,.92);color:#f5f5f5;border:1px solid rgba(255,255,255,.16);box-shadow:0 8px 24px rgba(0,0,0,.5),0 0 0 0 rgba(230,246,106,0);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:500 10.5px/1 Inter,system-ui,-apple-system,sans-serif;user-select:none;transform-origin:left center;transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .2s ease,background-color .2s ease,padding .18s ease}
+  body.os-edit .os-crumb.is-expanded{padding:3px;border-color:rgba(255,255,255,.22);box-shadow:0 12px 32px rgba(0,0,0,.6)}
+  body.os-edit .os-crumb:hover,body.os-edit .os-crumb:focus-within{background:rgba(20,20,23,.97);border-color:rgba(230,246,106,.45);box-shadow:0 12px 28px rgba(0,0,0,.62),0 0 0 1px rgba(230,246,106,.16),0 0 18px rgba(230,246,106,.18)}
   body.os-edit .os-crumb::-webkit-scrollbar{display:none}
-  body.os-edit .os-crumb button{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 7px;border-radius:999px;white-space:nowrap;color:rgba(255,255,255,.64);font:500 10.5px/1 Inter,system-ui,-apple-system,sans-serif;letter-spacing:.01em;transition:background-color .14s ease,color .14s ease,transform .14s ease,box-shadow .18s ease}
-  body.os-edit .os-crumb button:hover{background:rgba(255,255,255,.11);color:#fff;transform:scale(1.04)}
+  body.os-edit .os-crumb button{all:unset;box-sizing:border-box;cursor:pointer;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:999px;white-space:nowrap;color:rgba(255,255,255,.68);font:500 10.5px/1 Inter,system-ui,-apple-system,sans-serif;letter-spacing:.01em;transition:background-color .14s ease,color .14s ease,transform .14s ease,box-shadow .18s ease}
+  body.os-edit .os-crumb button:hover{background:rgba(255,255,255,.12);color:#fff}
   body.os-edit .os-crumb button:active{transform:scale(.95)}
-  body.os-edit .os-crumb button.is-active{background:rgba(255,255,255,.16);color:#fff;font-weight:600}
+  body.os-edit .os-crumb button.is-active{background:rgba(255,255,255,.14);color:#fff;font-weight:600}
+  body.os-edit .os-crumb button.os-crumb-chip{height:20px;padding:0 6px 0 7px;gap:4px;background:transparent;color:#f5f5f5;font-weight:600;font-size:10px;letter-spacing:.015em}
+  body.os-edit .os-crumb button.os-crumb-chip:hover{background:rgba(255,255,255,.08);color:#fff}
+  body.os-edit .os-crumb-chip-dot{width:5px;height:5px;border-radius:999px;background:#e6f66a;flex-shrink:0}
+  body.os-edit .os-crumb-chev{color:rgba(255,255,255,.52);display:inline-flex;align-items:center;flex-shrink:0}
   body.os-edit .os-crumb-dot{width:5px;height:5px;border-radius:999px;background:#e6f66a;flex-shrink:0}
   body.os-edit .os-crumb-sep{color:rgba(255,255,255,.28);font-size:11px;line-height:1;padding:0 1px;flex-shrink:0}
-  body.os-edit .os-crumb-div{width:1px;height:13px;background:rgba(255,255,255,.16);margin:0 3px;flex-shrink:0}
-  body.os-edit .os-crumb button.os-crumb-parent{height:21px;padding:0 8px 0 6px;gap:3px;background:rgba(230,246,106,.1);color:#e6f66a;border:1px solid rgba(230,246,106,.24);font-weight:600;font-size:10px;letter-spacing:.015em}
-  body.os-edit .os-crumb button.os-crumb-parent:hover{background:rgba(230,246,106,.2);border-color:rgba(230,246,106,.55);color:#f4ffa0;box-shadow:0 0 12px rgba(230,246,106,.28)}
+  body.os-edit .os-crumb-div{width:1px;height:12px;background:rgba(255,255,255,.16);margin:0 3px;flex-shrink:0}
+  body.os-edit .os-crumb button.os-crumb-parent{height:20px;padding:0 8px 0 6px;gap:3px;background:rgba(230,246,106,.1);color:#e6f66a;border:1px solid rgba(230,246,106,.24);font-weight:600;font-size:10px;letter-spacing:.015em}
+  body.os-edit .os-crumb button.os-crumb-parent:hover{background:rgba(230,246,106,.2);border-color:rgba(230,246,106,.55);color:#f4ffa0;box-shadow:0 0 12px rgba(230,246,106,.26)}
   body.os-edit .os-crumb button.os-crumb-parent svg{display:block;flex-shrink:0}
-  body.os-edit .os-crumb button.os-crumb-act{width:21px;padding:0;justify-content:center;color:rgba(255,255,255,.76);font-weight:600;font-size:12px}
+  body.os-edit .os-crumb button.os-crumb-act{width:20px;padding:0;justify-content:center;color:rgba(255,255,255,.72);font-weight:600;font-size:12px}
   body.os-edit .os-crumb button.os-crumb-act:hover{background:rgba(255,255,255,.16);color:#fff}
-  @media(prefers-reduced-motion:reduce){body.os-edit .os-crumb,body.os-edit .os-crumb button{transition:none !important}body.os-edit .os-crumb:hover,body.os-edit .os-crumb:focus-within,body.os-edit .os-crumb button:hover,body.os-edit .os-crumb button:active{transform:none !important}}
-  body.os-edit [contenteditable="true"]{outline:2px solid #e6f66a !important;outline-offset:3px;cursor:text !important}
+  body.os-edit .os-crumb button.os-crumb-close{width:20px;padding:0;justify-content:center;color:rgba(255,255,255,.52);font-size:12px}
+  body.os-edit .os-crumb button.os-crumb-close:hover{background:rgba(255,255,255,.14);color:#fff}
+  @media(prefers-reduced-motion:reduce){body.os-edit .os-crumb,body.os-edit .os-crumb button,body.os-edit .os-hover-overlay,body.os-edit .os-corner::after{transition:none !important}body.os-edit .os-crumb button:active{transform:none !important}}
+  body.os-edit [contenteditable="true"]{outline:none !important;border:none;background:rgba(255,255,255,.09);border-radius:4px;cursor:text !important}
+  body.os-edit [contenteditable="true"].is-dark-tint{background:rgba(15,17,20,.075)}
   body.os-edit .hero-media-wrap{pointer-events:auto}
 </style>
+<div id="os-hover-overlay" class="os-hover-overlay"></div>
+<div id="os-corner-layer" class="os-corner-layer" aria-hidden="true">
+  <button type="button" class="os-corner" data-corner="move" draggable="false" title="Drag to move"></button>
+  <button type="button" class="os-corner" data-corner="ne" draggable="false" title="Drag to resize"></button>
+  <button type="button" class="os-corner" data-corner="sw" draggable="false" title="Drag to resize"></button>
+  <button type="button" class="os-corner" data-corner="se" draggable="false" title="Drag to resize"></button>
+</div>
+<div id="os-snap-v" class="os-snap-guide os-snap-v" aria-hidden="true"></div>
+<div id="os-snap-h" class="os-snap-guide os-snap-h" aria-hidden="true"></div>
+<div id="os-geom-badge" class="os-geom-badge"></div>
 <div id="os-hover-tag" class="os-tag"></div>
 <div id="os-crumb-pill" class="os-crumb" role="navigation" aria-label="Selected element hierarchy"></div>
 <script>
 (function(){
-  document.body.classList.add('os-edit');
+  let editEnabled = ${initialEnabled ? 'true' : 'false'};
+  document.body.classList.toggle('os-edit', editEnabled);
+  if (editEnabled) document.body.dataset.osEditing = 'true';
+  else delete document.body.dataset.osEditing;
+  const overlayEl = document.getElementById('os-hover-overlay');
+  const cornerLayer = document.getElementById('os-corner-layer');
+  const cornerBtns = cornerLayer ? Array.from(cornerLayer.querySelectorAll('.os-corner')) : [];
+  const snapV = document.getElementById('os-snap-v');
+  const snapH = document.getElementById('os-snap-h');
+  const geomBadge = document.getElementById('os-geom-badge');
   const tagEl = document.getElementById('os-hover-tag');
   const crumbEl = document.getElementById('os-crumb-pill');
-  const containerIds = new Set(['body','main','header','header-nav','footer','journeys-grid','hero-copy','journeys-head']);
+  let hoveredEl = null;
+  let activeCorner = null;
+  let cornerDrag = null;
+  const containerIds = new Set(['body','main','header','header-nav','footer','journeys-grid','hero-copy','journeys-head','pricing-grid','testimonials-grid','faq-list','section-about','section-pricing','section-testimonials','section-faq']);
   const shortNames = {
     body:'body', main:'main', header:'header', 'header-nav':'nav', brand:'brand', 'header-cta':'btn',
     'section-hero':'hero', 'hero-img':'img', 'hero-copy':'copy', 'hero-kicker':'kicker', 'hero-title':'h1', 'hero-subtitle':'sub', 'hero-cta':'btn',
     'section-journeys':'journeys', 'journeys-head':'head', 'journeys-label':'label', 'journeys-title':'h2', 'journeys-all':'link', 'journeys-grid':'grid',
     'section-about':'about', 'about-label':'label', 'about-title':'h2', 'about-body':'p',
+    'section-pricing':'pricing', 'pricing-label':'label', 'pricing-title':'h2', 'pricing-subtitle':'sub', 'pricing-grid':'grid',
+    'section-testimonials':'quotes', 'testimonials-label':'label', 'testimonials-title':'h2', 'testimonials-grid':'grid',
+    'section-faq':'faq', 'faq-label':'label', 'faq-title':'h2', 'faq-list':'list',
     footer:'footer', 'footer-brand':'brand', 'footer-tagline':'text', 'footer-top':'link',
   };
   let selectedIds = ${safeSelected};
+  let crumbExpanded = false;
+  let lastActiveId = selectedIds[selectedIds.length - 1] || '';
   let dragKind = null;
   let dragValue = null;
   let justDragged = false;
   let previewAncestorEl = null;
   let rafPos = 0;
 
+  function isSurfaceLight(el){
+    let node = el;
+    while (node && node.nodeType === 1) {
+      const cs = window.getComputedStyle(node);
+      if (cs.backgroundImage && cs.backgroundImage !== 'none' && /url\\(/i.test(cs.backgroundImage)) {
+        if (node.classList && (node.classList.contains('hero') || node.classList.contains('hero-media-wrap'))) return false;
+      }
+      const bg = cs.backgroundColor || '';
+      const m = bg.match(/rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/i);
+      if (m) {
+        const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+        if (a >= 0.25) {
+          const r = parseFloat(m[1]);
+          const g = parseFloat(m[2]);
+          const b = parseFloat(m[3]);
+          const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+          return lum > 0.55;
+        }
+      }
+      if (node.classList && node.classList.contains('hero')) return false;
+      if (node.tagName === 'HEADER' || node.tagName === 'FOOTER') return false;
+      node = node.parentElement;
+    }
+    return true;
+  }
+
   function clearAncestorPreview(){
     if (previewAncestorEl) {
-      previewAncestorEl.classList.remove('os-ancestor-preview');
+      previewAncestorEl.classList.remove('os-ancestor-preview', 'is-dark-tint');
       previewAncestorEl = null;
     }
   }
@@ -389,7 +800,10 @@ function editScript(selectedIdsInput: string[]) {
     return tag !== 'img' && tag !== 'video' && (
       containerIds.has(id) ||
       el.hasAttribute('data-section-id') ||
-      el.hasAttribute('data-card-index')
+      el.hasAttribute('data-card-index') ||
+      el.classList.contains('plan-card') ||
+      el.classList.contains('quote-card') ||
+      el.classList.contains('faq-item')
     );
   }
 
@@ -415,28 +829,56 @@ function editScript(selectedIdsInput: string[]) {
     return el.tagName.toLowerCase();
   }
 
+  function placeOutOfWay(el, boxW, boxH, gap, pad){
+    const rect = el.getBoundingClientRect();
+    const id = el.getAttribute('data-el') || '';
+    const isHuge = id === 'body' || id === 'main' || rect.height > window.innerHeight * 0.72;
+    let top;
+    let left;
+    if (isHuge) {
+      top = Math.max(pad, window.innerHeight - boxH - 12);
+      left = 12;
+    } else {
+      const headerEl = el.closest && el.closest('header');
+      const hasSpaceAbove = rect.top >= boxH + gap + 6;
+      if (hasSpaceAbove && !headerEl) {
+        top = rect.top - boxH - gap;
+      } else if (headerEl) {
+        const hRect = headerEl.getBoundingClientRect();
+        top = Math.max(rect.bottom + gap, hRect.bottom + 8);
+      } else if (rect.bottom + gap + boxH + 6 <= window.innerHeight) {
+        top = rect.bottom + gap;
+      } else {
+        top = Math.max(pad, window.innerHeight - boxH - 12);
+      }
+      left = rect.left;
+    }
+    const maxLeft = Math.max(pad, window.innerWidth - boxW - pad);
+    const maxTop = Math.max(pad, window.innerHeight - boxH - pad);
+    return {
+      top: Math.max(pad, Math.min(maxTop, Math.round(top))),
+      left: Math.max(pad, Math.min(maxLeft, Math.round(left))),
+    };
+  }
+
   function positionCrumb(){
     if (!crumbEl || crumbEl.style.display === 'none') return;
     const activeId = selectedIds[selectedIds.length - 1];
     if (!activeId) return hideCrumb();
     const el = document.querySelector('[data-el="' + CSS.escape(activeId) + '"]');
     if (!el) return hideCrumb();
-    const rect = el.getBoundingClientRect();
-    const pillW = crumbEl.offsetWidth || 160;
-    const pillH = crumbEl.offsetHeight || 28;
-    const isOuter = activeId === 'body' || activeId === 'main' || rect.top < pillH + 10;
-    const rawTop = isOuter ? Math.max(8, Math.min(window.innerHeight - pillH - 10, rect.top + 8)) : rect.top - pillH - 7;
-    const top = Math.max(8, Math.min(window.innerHeight - pillH - 10, rawTop));
-    const maxLeft = Math.max(8, window.innerWidth - Math.ceil(pillW * 1.04) - 10);
-    const left = Math.max(8, Math.min(maxLeft, rect.left + (isOuter ? 8 : 0)));
-    crumbEl.style.top = top + 'px';
-    crumbEl.style.left = left + 'px';
+    const pillW = crumbEl.offsetWidth || 84;
+    const pillH = crumbEl.offsetHeight || 26;
+    const pos = placeOutOfWay(el, pillW, pillH, 10, 8);
+    crumbEl.style.top = pos.top + 'px';
+    crumbEl.style.left = pos.left + 'px';
   }
 
   function hideCrumb(){
     clearAncestorPreview();
     if (crumbEl) {
       crumbEl.style.display = 'none';
+      crumbEl.classList.remove('is-expanded');
       crumbEl.innerHTML = '';
     }
   }
@@ -453,6 +895,45 @@ function editScript(selectedIdsInput: string[]) {
     if (!chain.length) return hideCrumb();
 
     crumbEl.innerHTML = '';
+    crumbEl.classList.toggle('is-expanded', crumbExpanded);
+
+    if (!crumbExpanded) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'os-crumb-chip';
+      chip.title = 'Click to expand element path for #' + activeId;
+      chip.setAttribute('aria-expanded', 'false');
+      chip.setAttribute('aria-label', 'Expand path for ' + crumbLabel(el));
+
+      const dot = document.createElement('span');
+      dot.className = 'os-crumb-chip-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      chip.appendChild(dot);
+
+      const label = document.createElement('span');
+      label.textContent = crumbLabel(el);
+      chip.appendChild(label);
+
+      if (chain.length > 1) {
+        const chev = document.createElement('span');
+        chev.className = 'os-crumb-chev';
+        chev.setAttribute('aria-hidden', 'true');
+        chev.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+        chip.appendChild(chev);
+      }
+
+      chip.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        crumbExpanded = true;
+        renderCrumb();
+      });
+      crumbEl.appendChild(chip);
+      crumbEl.style.display = 'flex';
+      positionCrumb();
+      return;
+    }
+
     chain.forEach((node, idx) => {
       if (idx > 0) {
         const sep = document.createElement('span');
@@ -482,6 +963,7 @@ function editScript(selectedIdsInput: string[]) {
         if (!isLast) {
           previewAncestorEl = node;
           node.classList.add('os-ancestor-preview');
+          node.classList.toggle('is-dark-tint', isSurfaceLight(node));
         }
       });
       btn.addEventListener('mouseleave', () => {
@@ -498,6 +980,7 @@ function editScript(selectedIdsInput: string[]) {
           markSelected(next);
           parent.postMessage(describe(node, true, false), '*');
         } else {
+          crumbExpanded = false;
           markSelected(id);
           parent.postMessage(describe(node, false, false), '*');
         }
@@ -528,6 +1011,7 @@ function editScript(selectedIdsInput: string[]) {
         ev.preventDefault();
         ev.stopPropagation();
         clearAncestorPreview();
+        crumbExpanded = false;
         markSelected(parentId);
         parent.postMessage(describe(parentNode, false, false), '*');
       });
@@ -558,6 +1042,21 @@ function editScript(selectedIdsInput: string[]) {
       }
     }
 
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'os-crumb-close';
+    closeBtn.title = 'Collapse path';
+    closeBtn.setAttribute('aria-label', 'Collapse element path');
+    closeBtn.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>';
+    closeBtn.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearAncestorPreview();
+      crumbExpanded = false;
+      renderCrumb();
+    });
+    crumbEl.appendChild(closeBtn);
+
     crumbEl.style.display = 'flex';
     positionCrumb();
     crumbEl.scrollLeft = crumbEl.scrollWidth;
@@ -571,6 +1070,11 @@ function editScript(selectedIdsInput: string[]) {
     } else {
       selectedIds = [];
     }
+    const nextActiveId = selectedIds[selectedIds.length - 1] || '';
+    if (nextActiveId !== lastActiveId) {
+      crumbExpanded = false;
+      lastActiveId = nextActiveId;
+    }
     document.querySelectorAll('.os-selected').forEach(el => el.classList.remove('os-selected'));
     selectedIds.forEach(id => {
       const target = document.querySelector('[data-el="' + CSS.escape(id) + '"]');
@@ -579,25 +1083,260 @@ function editScript(selectedIdsInput: string[]) {
     renderCrumb();
   }
 
+  function parseTranslate(str){
+    if (!str) return { x: 0, y: 0 };
+    const m = String(str).match(/translate\\(\\s*(-?[\\d.]+)px\\s*,\\s*(-?[\\d.]+)px\\s*\\)/i);
+    if (m) return { x: parseFloat(m[1]) || 0, y: parseFloat(m[2]) || 0 };
+    const m2 = String(str).match(/translate3d\\(\\s*(-?[\\d.]+)px\\s*,\\s*(-?[\\d.]+)px/i);
+    if (m2) return { x: parseFloat(m2[1]) || 0, y: parseFloat(m2[2]) || 0 };
+    return { x: 0, y: 0 };
+  }
+
+  function hideCorners(){
+    if (cornerLayer) cornerLayer.classList.remove('is-visible');
+    activeCorner = null;
+  }
+
+  function positionOverlay(){
+    const target = cornerDrag ? cornerDrag.el : hoveredEl;
+    if (!overlayEl || !target || !target.isConnected) {
+      if (overlayEl) overlayEl.classList.remove('is-visible');
+      hideCorners();
+      return;
+    }
+    const id = target.getAttribute('data-el') || '';
+    if (id === 'body' || id === 'main' || target.getAttribute('contenteditable') === 'true') {
+      overlayEl.classList.remove('is-visible');
+      hideCorners();
+      return;
+    }
+    const r = target.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) {
+      overlayEl.classList.remove('is-visible');
+      hideCorners();
+      return;
+    }
+    const light = isSurfaceLight(target);
+    const pad = (r.width < 280 && r.height < 96) ? 4 : 0;
+    const x = r.left - pad;
+    const y = r.top - pad;
+    const w = r.width + pad * 2;
+    const h = r.height + pad * 2;
+    const cs = window.getComputedStyle(target);
+    const parsedBr = parseFloat(cs.borderTopLeftRadius) || 0;
+    const br = pad > 0 ? Math.max(6, Math.min(18, parsedBr)) : Math.min(18, parsedBr);
+    overlayEl.style.top = y + 'px';
+    overlayEl.style.left = x + 'px';
+    overlayEl.style.width = w + 'px';
+    overlayEl.style.height = h + 'px';
+    overlayEl.style.borderRadius = br + 'px';
+    overlayEl.classList.toggle('is-dark-tint', light);
+    overlayEl.classList.add('is-visible');
+
+    const isHeaderNavLink = Boolean(
+      target.closest &&
+      target.closest('nav[data-el="header-nav"]') &&
+      (target.tagName === 'A' || target.hasAttribute('data-page-link'))
+    );
+    if (cornerLayer && cornerBtns.length === 4 && !dragKind && !isHeaderNavLink) {
+      activeCorner = target;
+      const coords = [
+        [x, y],
+        [x + w, y],
+        [x, y + h],
+        [x + w, y + h],
+      ];
+      cornerBtns.forEach((btn, idx) => {
+        btn.style.left = coords[idx][0] + 'px';
+        btn.style.top = coords[idx][1] + 'px';
+        btn.classList.toggle('is-dark-tint', light);
+      });
+      cornerLayer.classList.add('is-visible');
+    } else {
+      hideCorners();
+    }
+  }
+
+  function hideSnapGuides(){
+    if (snapV) snapV.classList.remove('is-visible', 'is-dark-tint');
+    if (snapH) snapH.classList.remove('is-visible', 'is-dark-tint');
+  }
+
+  function showGeomBadge(text, clientX, clientY){
+    if (!geomBadge) return;
+    geomBadge.textContent = text;
+    geomBadge.style.display = 'block';
+    const x = Math.min(window.innerWidth - 96, Math.max(8, clientX + 12));
+    const y = Math.max(8, clientY - 26);
+    geomBadge.style.left = x + 'px';
+    geomBadge.style.top = y + 'px';
+  }
+
+  function hideGeomBadge(){
+    if (geomBadge) geomBadge.style.display = 'none';
+  }
+
   function showTag(el, prefix){
-    if (!el || !tagEl) return;
+    if (!el || !tagEl || cornerDrag) return;
+    hoveredEl = el;
+    positionOverlay();
     const id = el.getAttribute('data-el') || '';
-    if (id && id === selectedIds[selectedIds.length - 1]) return hideTag();
-    const rect = el.getBoundingClientRect();
+    if (id && id === selectedIds[selectedIds.length - 1]) {
+      tagEl.style.display = 'none';
+      return;
+    }
     const tag = el.tagName.toLowerCase();
-    const dragHint = el.hasAttribute('data-section-id') || el.hasAttribute('data-card-index') || el.hasAttribute('data-hero-row') ? ' · drag' : '';
-    tagEl.textContent = (prefix || tag) + (id ? ' #' + id : '') + dragHint;
+    tagEl.textContent = (prefix || tag) + (id ? ' #' + id : '');
     tagEl.style.display = 'block';
-    const top = Math.max(4, rect.top > 24 ? rect.top - 22 : rect.top + 4);
-    const maxLeft = Math.max(4, window.innerWidth - tagEl.offsetWidth - 8);
-    const left = Math.max(4, Math.min(maxLeft, rect.left));
-    tagEl.style.top = top + 'px';
-    tagEl.style.left = left + 'px';
+    const pos = placeOutOfWay(el, tagEl.offsetWidth || 80, tagEl.offsetHeight || 20, 8, 6);
+    tagEl.style.top = pos.top + 'px';
+    tagEl.style.left = pos.left + 'px';
   }
 
   function hideTag(){
+    if (cornerDrag) return;
+    hoveredEl = null;
     if (tagEl) tagEl.style.display = 'none';
+    if (overlayEl) overlayEl.classList.remove('is-visible');
+    hideCorners();
   }
+
+  cornerBtns.forEach(btn => {
+    btn.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); });
+    btn.addEventListener('mousedown', ev => { ev.preventDefault(); ev.stopPropagation(); });
+    btn.addEventListener('pointerdown', ev => {
+      const target = activeCorner || hoveredEl;
+      if (!target || !target.isConnected) return;
+      const id = target.getAttribute('data-el') || '';
+      if (!id || id === 'body' || id === 'main') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const mode = btn.getAttribute('data-corner') || 'se';
+      const rect = target.getBoundingClientRect();
+      const baseT = parseTranslate(target.style.transform);
+      cornerDrag = {
+        el: target,
+        id,
+        mode,
+        btn,
+        pointerId: ev.pointerId,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        startW: Math.max(24, rect.width),
+        startH: Math.max(20, rect.height),
+        baseTx: baseT.x,
+        baseTy: baseT.y,
+        moved: false,
+        lastW: Math.round(rect.width),
+        lastH: Math.round(rect.height),
+        lastTx: Math.round(baseT.x),
+        lastTy: Math.round(baseT.y),
+      };
+      btn.classList.add('is-active');
+      if (tagEl) tagEl.style.display = 'none';
+      markSelected(id);
+      parent.postMessage(describe(target, false, false), '*');
+      try { btn.setPointerCapture(ev.pointerId); } catch {}
+    });
+
+    btn.addEventListener('pointermove', ev => {
+      if (!cornerDrag || ev.pointerId !== cornerDrag.pointerId) return;
+      ev.preventDefault();
+      const dx = ev.clientX - cornerDrag.startX;
+      const dy = ev.clientY - cornerDrag.startY;
+      if (Math.hypot(dx, dy) > 2) cornerDrag.moved = true;
+      const el = cornerDrag.el;
+      if (cornerDrag.mode === 'move') {
+        let tx = Math.round(cornerDrag.baseTx + dx);
+        let ty = Math.round(cornerDrag.baseTy + dy);
+        el.style.transform = 'translate(' + tx + 'px, ' + ty + 'px)';
+        const elRect = el.getBoundingClientRect();
+        const elCx = elRect.left + elRect.width / 2;
+        const elCy = elRect.top + elRect.height / 2;
+        const refContainer = (el.closest && el.closest('section, header, footer')) || document.body;
+        const refRect = refContainer && refContainer !== document.body ? refContainer.getBoundingClientRect() : null;
+        const targetCx = refRect ? refRect.left + refRect.width / 2 : window.innerWidth / 2;
+        const targetCy = refRect ? refRect.top + refRect.height / 2 : window.innerHeight / 2;
+        const light = isSurfaceLight(el);
+        const SNAP_THRESHOLD = 6;
+        let snappedX = false;
+        let snappedY = false;
+        if (Math.abs(elCx - targetCx) <= SNAP_THRESHOLD) {
+          tx = Math.round(tx + (targetCx - elCx));
+          snappedX = true;
+        }
+        if (Math.abs(elCy - targetCy) <= SNAP_THRESHOLD) {
+          ty = Math.round(ty + (targetCy - elCy));
+          snappedY = true;
+        }
+        if (snappedX || snappedY) {
+          el.style.transform = 'translate(' + tx + 'px, ' + ty + 'px)';
+        }
+        if (snapV) {
+          snapV.style.left = Math.round(targetCx) + 'px';
+          snapV.classList.toggle('is-dark-tint', light);
+          snapV.classList.toggle('is-visible', snappedX);
+        }
+        if (snapH) {
+          snapH.style.top = Math.round(targetCy) + 'px';
+          snapH.classList.toggle('is-dark-tint', light);
+          snapH.classList.toggle('is-visible', snappedY);
+        }
+        cornerDrag.lastTx = tx;
+        cornerDrag.lastTy = ty;
+        showGeomBadge((tx >= 0 ? '+' : '') + tx + ', ' + (ty >= 0 ? '+' : '') + ty + ' px', ev.clientX, ev.clientY);
+      } else {
+        hideSnapGuides();
+        const dirX = cornerDrag.mode === 'sw' ? -1 : 1;
+        const dirY = cornerDrag.mode === 'ne' ? -1 : 1;
+        let nextW = Math.max(24, Math.round(cornerDrag.startW + dx * dirX));
+        let nextH = Math.max(20, Math.round(cornerDrag.startH + dy * dirY));
+        if (ev.shiftKey && cornerDrag.startH > 0) {
+          const ratio = cornerDrag.startW / cornerDrag.startH;
+          nextH = Math.max(20, Math.round(nextW / ratio));
+        }
+        el.style.width = nextW + 'px';
+        el.style.height = nextH + 'px';
+        cornerDrag.lastW = nextW;
+        cornerDrag.lastH = nextH;
+        showGeomBadge(nextW + ' × ' + nextH, ev.clientX, ev.clientY);
+      }
+      positionOverlay();
+      positionCrumb();
+    });
+
+    const endCornerDrag = ev => {
+      if (!cornerDrag || (ev.pointerId !== undefined && ev.pointerId !== cornerDrag.pointerId)) return;
+      const d = cornerDrag;
+      cornerDrag = null;
+      d.btn.classList.remove('is-active');
+      hideGeomBadge();
+      hideSnapGuides();
+      try { d.btn.releasePointerCapture(d.pointerId); } catch {}
+      if (d.moved) {
+        justDragged = true;
+        window.setTimeout(() => { justDragged = false; }, 120);
+        if (d.mode === 'move') {
+          parent.postMessage({
+            type: 'os-update-geometry',
+            id: d.id,
+            mode: 'move',
+            transform: 'translate(' + d.lastTx + 'px, ' + d.lastTy + 'px)',
+          }, '*');
+        } else {
+          parent.postMessage({
+            type: 'os-update-geometry',
+            id: d.id,
+            mode: 'resize',
+            width: d.lastW + 'px',
+            height: d.lastH + 'px',
+          }, '*');
+        }
+      }
+    };
+    btn.addEventListener('pointerup', endCornerDrag);
+    btn.addEventListener('pointercancel', endCornerDrag);
+  });
 
   function describe(el, shiftKey, keepFocus){
     const id = el.getAttribute('data-el');
@@ -630,22 +1369,72 @@ function editScript(selectedIdsInput: string[]) {
     crumbEl.addEventListener('mousedown', ev => ev.stopPropagation());
   }
 
+  let scrollReportTimer = 0;
   const schedulePos = () => {
-    if (rafPos) return;
-    rafPos = requestAnimationFrame(() => {
-      rafPos = 0;
-      positionCrumb();
-    });
+    if (!rafPos) {
+      rafPos = requestAnimationFrame(() => {
+        rafPos = 0;
+        if (editEnabled) {
+          positionCrumb();
+          positionOverlay();
+        }
+      });
+    }
+    if (!scrollReportTimer) {
+      scrollReportTimer = window.setTimeout(() => {
+        scrollReportTimer = 0;
+        parent.postMessage({ type: 'os-scroll-y', y: Math.round(window.scrollY || 0) }, '*');
+      }, 120);
+    }
   };
   window.addEventListener('scroll', schedulePos, { passive: true, capture: true });
   window.addEventListener('resize', schedulePos, { passive: true });
 
-  // Enable dragging on sections, cards/columns, and hero rows
-  document.querySelectorAll('[data-section-id],[data-card-index],[data-hero-row]').forEach(el => {
-    el.setAttribute('draggable', 'true');
-  });
+  function syncDraggableAttrs(on){
+    document.querySelectorAll('[data-section-id],[data-card-index],[data-hero-row]').forEach(el => {
+      if (on) el.setAttribute('draggable', 'true');
+      else el.removeAttribute('draggable');
+    });
+  }
+  syncDraggableAttrs(editEnabled);
+
+  function setEditEnabled(on, nextIds){
+    editEnabled = Boolean(on);
+    document.body.classList.toggle('os-edit', editEnabled);
+    if (editEnabled) {
+      document.body.dataset.osEditing = 'true';
+    } else {
+      delete document.body.dataset.osEditing;
+    }
+    syncDraggableAttrs(editEnabled);
+    if (!editEnabled) {
+      if (cornerDrag) {
+        try { cornerDrag.btn.releasePointerCapture(cornerDrag.pointerId); } catch {}
+        cornerDrag.btn.classList.remove('is-active');
+        cornerDrag = null;
+      }
+      dragKind = null;
+      dragValue = null;
+      crumbExpanded = false;
+      hideGeomBadge();
+      hideSnapGuides();
+      hideTag();
+      hideCrumb();
+      clearAncestorPreview();
+      clearDrops();
+      document.querySelectorAll('[contenteditable="true"]').forEach(el => el.blur());
+      document.querySelectorAll('.os-selected').forEach(el => el.classList.remove('os-selected'));
+    } else if (Array.isArray(nextIds)) {
+      markSelected(nextIds);
+    } else if (selectedIds.length) {
+      markSelected(selectedIds);
+    }
+  }
 
   document.addEventListener('mouseover', e => {
+    if (!editEnabled) return;
+    if (cornerDrag) return;
+    if (cornerLayer && cornerLayer.contains(e.target)) return;
     if (crumbEl && crumbEl.contains(e.target)) return hideTag();
     const el = e.target && e.target.closest ? e.target.closest('[data-el]') : null;
     if (!el || dragKind) return hideTag();
@@ -653,12 +1442,16 @@ function editScript(selectedIdsInput: string[]) {
   });
 
   document.addEventListener('mouseout', e => {
+    if (!editEnabled) return;
+    if (cornerDrag) return;
+    if (cornerLayer && e.relatedTarget && cornerLayer.contains(e.relatedTarget)) return;
     if (!e.relatedTarget || !e.relatedTarget.closest || !e.relatedTarget.closest('[data-el]')) {
       hideTag();
     }
   });
 
   document.addEventListener('click', e => {
+    if (!editEnabled) return;
     if (crumbEl && crumbEl.contains(e.target)) return;
     if (justDragged) {
       justDragged = false;
@@ -672,6 +1465,46 @@ function editScript(selectedIdsInput: string[]) {
     e.preventDefault();
     e.stopPropagation();
     const id = el.getAttribute('data-el');
+    const inHeaderNav = Boolean(el.closest && el.closest('nav[data-el="header-nav"]'));
+    if (inHeaderNav && !e.shiftKey && id !== 'brand') {
+      const navPageLink = el.closest('[data-page-link]');
+      if (navPageLink) {
+        const targetPageId = navPageLink.getAttribute('data-page-link');
+        if (targetPageId) {
+          hideTag();
+          parent.postMessage({ type: 'os-navigate-page', pageId: targetPageId }, '*');
+          return;
+        }
+      }
+      const navAnchor = el.closest('a[href]');
+      if (navAnchor) {
+        const href = navAnchor.getAttribute('href') || '';
+        if (href.startsWith('#page-')) {
+          hideTag();
+          parent.postMessage({ type: 'os-navigate-page-slug', slug: href.slice(6) }, '*');
+          return;
+        }
+        if (href.startsWith('#')) {
+          const secId = href.slice(1);
+          const localTarget = secId && secId !== 'top' ? document.getElementById(secId) : null;
+          if (localTarget) {
+            hideTag();
+            localTarget.scrollIntoView({ behavior: 'smooth' });
+            return;
+          }
+          if (secId && secId !== 'top') {
+            hideTag();
+            parent.postMessage({ type: 'os-navigate-section', sectionId: secId }, '*');
+            return;
+          }
+        }
+      }
+    }
+    if (crumbExpanded && id && id === selectedIds[selectedIds.length - 1] && !e.shiftKey) {
+      crumbExpanded = false;
+      renderCrumb();
+      return;
+    }
     if (e.shiftKey && id) {
       const next = selectedIds.includes(id)
         ? selectedIds.filter(item => item !== id)
@@ -679,6 +1512,7 @@ function editScript(selectedIdsInput: string[]) {
       markSelected(next);
       parent.postMessage(describe(el, true, false), '*');
     } else {
+      crumbExpanded = false;
       markSelected(id);
       parent.postMessage(describe(el, false, false), '*');
     }
@@ -686,13 +1520,20 @@ function editScript(selectedIdsInput: string[]) {
   }, true);
 
   document.addEventListener('keydown', e => {
+    if (!editEnabled) return;
     if (e.key === 'Escape' && document.activeElement?.getAttribute('contenteditable') !== 'true') {
+      if (crumbExpanded) {
+        crumbExpanded = false;
+        renderCrumb();
+        return;
+      }
       markSelected('');
       parent.postMessage({ type: 'os-deselect' }, '*');
     }
   });
 
   document.addEventListener('dblclick', e => {
+    if (!editEnabled) return;
     if (crumbEl && crumbEl.contains(e.target)) return;
     const el = e.target && e.target.closest ? e.target.closest('[data-el]') : null;
     if (!el) return;
@@ -705,6 +1546,7 @@ function editScript(selectedIdsInput: string[]) {
     parent.postMessage(describe(el, false, false), '*');
     hideCrumb();
     el.setAttribute('contenteditable', 'true');
+    el.classList.toggle('is-dark-tint', isSurfaceLight(el));
     el.setAttribute('draggable', 'false');
     el.focus();
     const sel = window.getSelection();
@@ -713,11 +1555,18 @@ function editScript(selectedIdsInput: string[]) {
     sel.removeAllRanges();
     sel.addRange(range);
 
+    let dirtySent = false;
+    const onInput = () => {
+      if (dirtySent) return;
+      dirtySent = true;
+      parent.postMessage({ type: 'os-dirty-edit' }, '*');
+    };
     const finish = () => {
       el.removeAttribute('contenteditable');
       if (el.hasAttribute('data-hero-row') || el.hasAttribute('data-card-index')) el.setAttribute('draggable', 'true');
       el.removeEventListener('blur', finish);
       el.removeEventListener('keydown', onKey);
+      el.removeEventListener('input', onInput);
       parent.postMessage({ type: 'os-update-text', id, text: (el.innerText || '').trim() }, '*');
       renderCrumb();
     };
@@ -727,9 +1576,11 @@ function editScript(selectedIdsInput: string[]) {
     };
     el.addEventListener('blur', finish);
     el.addEventListener('keydown', onKey);
+    el.addEventListener('input', onInput);
   }, true);
 
   document.addEventListener('dragstart', e => {
+    if (!editEnabled) { e.preventDefault(); return; }
     const card = e.target.closest ? e.target.closest('[data-card-index]') : null;
     const row = e.target.closest ? e.target.closest('[data-hero-row]') : null;
     const sec = e.target.closest ? e.target.closest('[data-section-id]') : null;
@@ -756,7 +1607,7 @@ function editScript(selectedIdsInput: string[]) {
   });
 
   document.addEventListener('dragover', e => {
-    if (!dragKind) return;
+    if (!editEnabled || !dragKind) return;
     let target = null;
     if (dragKind === 'card') target = e.target.closest('[data-card-index]');
     else if (dragKind === 'hero-row') target = e.target.closest('[data-hero-row]');
@@ -773,7 +1624,7 @@ function editScript(selectedIdsInput: string[]) {
   });
 
   document.addEventListener('drop', e => {
-    if (!dragKind) return;
+    if (!editEnabled || !dragKind) return;
     let target = null;
     if (dragKind === 'card') target = e.target.closest('[data-card-index]');
     else if (dragKind === 'hero-row') target = e.target.closest('[data-hero-row]');
@@ -812,11 +1663,31 @@ function editScript(selectedIdsInput: string[]) {
     renderCrumb();
   });
 
+  document.addEventListener('contextmenu', e => {
+    if (!editEnabled) return;
+    if (crumbEl && crumbEl.contains(e.target)) return;
+    const el = e.target && e.target.closest ? e.target.closest('[data-el]') : null;
+    if (!el) return;
+    const id = el.getAttribute('data-el');
+    if (!id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    markSelected(id);
+    parent.postMessage({
+      type: 'os-context-menu',
+      clientX: e.clientX,
+      clientY: e.clientY,
+      element: describe(el, false, false),
+    }, '*');
+  }, true);
+
   window.addEventListener('message', e => {
     const msg = e.data;
     if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'os-set-selected') {
-      markSelected(Array.isArray(msg.ids) ? msg.ids : msg.id);
+    if (msg.type === 'os-set-edit-mode') {
+      setEditEnabled(Boolean(msg.enabled), Array.isArray(msg.selectedIds) ? msg.selectedIds : undefined);
+    } else if (msg.type === 'os-set-selected') {
+      if (editEnabled) markSelected(Array.isArray(msg.ids) ? msg.ids : msg.id);
     } else if (msg.type === 'os-preview-style' && msg.id && msg.patch) {
       const target = document.querySelector('[data-el="' + CSS.escape(msg.id) + '"]');
       if (target) {
@@ -836,12 +1707,24 @@ function editScript(selectedIdsInput: string[]) {
             target.querySelectorAll('.section-label, h2, p').forEach(node => {
               if (!node.style.color) node.style.color = msg.patch.color;
             });
+          } else if (msg.id === 'section-pricing') {
+            target.querySelectorAll('.section-label, h2, .sub').forEach(node => {
+              if (!node.style.color) node.style.color = msg.patch.color;
+            });
+          } else if (msg.id === 'section-testimonials') {
+            target.querySelectorAll('.section-label, h2').forEach(node => {
+              if (!node.style.color) node.style.color = msg.patch.color;
+            });
+          } else if (msg.id === 'section-faq') {
+            target.querySelectorAll('.section-label, h2').forEach(node => {
+              if (!node.style.color) node.style.color = msg.patch.color;
+            });
           } else if (msg.id === 'section-hero') {
             target.querySelectorAll('.kicker, h1, .intro').forEach(node => {
               if (!node.style.color) node.style.color = msg.patch.color;
             });
           } else if (msg.id === 'body' || msg.id === 'main') {
-            target.querySelectorAll('#journeys .section-label, #journeys h2, #journeys .all, #about .section-label, #about h2, #about p').forEach(node => {
+            target.querySelectorAll('#journeys .section-label, #journeys h2, #journeys .all, #about .section-label, #about h2, #about p, #pricing .section-label, #pricing h2, #pricing .sub, #testimonials .section-label, #testimonials h2, #faq .section-label, #faq h2').forEach(node => {
               const sec = node.closest('[data-section-id]');
               if (!sec || !sec.style.color) {
                 if (!node.style.color) node.style.color = msg.patch.color;
@@ -849,15 +1732,48 @@ function editScript(selectedIdsInput: string[]) {
             });
           }
         }
+        if ('fontFamily' in msg.patch) {
+          if (msg.patch.fontFamily) {
+            const rawFam = String(msg.patch.fontFamily).split(',')[0].replace(/^['"]+|['"]+$/g, '').trim();
+            if (rawFam && !document.querySelector('link[data-os-gfont="' + CSS.escape(rawFam.toLowerCase()) + '"]')) {
+              const link = document.createElement('link');
+              link.rel = 'stylesheet';
+              const enc = encodeURIComponent(rawFam).replace(/%20/g, '+');
+              link.href = 'https://fonts.googleapis.com/css2?family=' + enc + ':ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600;1,700&display=swap';
+              link.setAttribute('data-os-gfont', rawFam.toLowerCase());
+              document.head.appendChild(link);
+            }
+            target.style.fontFamily = msg.patch.fontFamily;
+          } else {
+            target.style.fontFamily = '';
+          }
+        }
         if (msg.patch.fontSize !== undefined) target.style.fontSize = msg.patch.fontSize;
         if (msg.patch.fontWeight !== undefined) target.style.fontWeight = msg.patch.fontWeight;
+        if ('fontStyle' in msg.patch) target.style.fontStyle = msg.patch.fontStyle || '';
+        if ('textTransform' in msg.patch) target.style.textTransform = msg.patch.textTransform || '';
         if (msg.patch.letterSpacing !== undefined) target.style.letterSpacing = msg.patch.letterSpacing;
         if (msg.patch.lineHeight !== undefined) target.style.lineHeight = msg.patch.lineHeight;
         if (msg.patch.opacity !== undefined) target.style.opacity = msg.patch.opacity;
         if (msg.patch.filter !== undefined) target.style.filter = msg.patch.filter;
         if (msg.patch.aspectRatio !== undefined) target.style.aspectRatio = msg.patch.aspectRatio;
         if (msg.patch.objectFit !== undefined) target.style.objectFit = msg.patch.objectFit;
-        if (msg.patch.padding !== undefined) target.style.padding = msg.patch.padding;
+        if ('padding' in msg.patch) {
+          target.style.padding = msg.patch.padding || '';
+        }
+        if ('margin' in msg.patch) {
+          if (msg.patch.margin) {
+            target.style.margin = msg.patch.margin;
+            const nums = String(msg.patch.margin).match(/-?\\d+(?:\\.\\d+)?/g);
+            target.toggleAttribute('data-inset', !!nums && nums.some(n => Number(n) !== 0));
+          } else {
+            target.style.margin = '';
+            target.removeAttribute('data-inset');
+          }
+        }
+        if ('minHeight' in msg.patch) {
+          target.style.minHeight = msg.patch.minHeight || '';
+        }
         if (msg.patch.borderRadius !== undefined) target.style.borderRadius = msg.patch.borderRadius;
         if (msg.patch.textAlign !== undefined) target.style.textAlign = msg.patch.textAlign;
         if (msg.patch.gridColumns !== undefined) target.style.gridTemplateColumns = 'repeat(' + msg.patch.gridColumns + ',minmax(0,1fr))';
@@ -865,20 +1781,362 @@ function editScript(selectedIdsInput: string[]) {
       }
     } else if (msg.type === 'os-preview-text' && msg.id && typeof msg.text === 'string') {
       const target = document.querySelector('[data-el="' + CSS.escape(msg.id) + '"]');
-      if (target) target.textContent = msg.text;
+      if (target) {
+        const hasIconChildren = target.querySelector('svg, .arrow, [aria-hidden="true"]');
+        if (!hasIconChildren) {
+          target.textContent = msg.text;
+        } else {
+          let updated = false;
+          for (let i = 0; i < target.childNodes.length; i++) {
+            const node = target.childNodes[i];
+            if (node.nodeType === 3 && (node.nodeValue || '').trim().length > 0) {
+              node.nodeValue = msg.id === 'brand' ? msg.text : (msg.text + ' ');
+              updated = true;
+              break;
+            }
+          }
+          if (!updated) {
+            const firstHidden = target.querySelector('.arrow, [aria-hidden="true"]');
+            if (msg.id === 'brand') {
+              target.appendChild(document.createTextNode(msg.text));
+            } else if (firstHidden && firstHidden.parentNode === target) {
+              target.insertBefore(document.createTextNode(msg.text + ' '), firstHidden);
+            } else {
+              target.appendChild(document.createTextNode(msg.text));
+            }
+          }
+        }
+        schedulePos();
+      }
     }
   });
 
-  if (selectedIds.length) markSelected(selectedIds);
+  if (editEnabled && selectedIds.length) markSelected(selectedIds);
 })();
 </script>`
 }
 
+function pixelWaveScript(_defaultAccent: string) {
+  return `
+<canvas id="os-pixel-wave-canvas" aria-hidden="true" style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9996;display:none;"></canvas>
+<script>
+(function(){
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const canvas = document.getElementById('os-pixel-wave-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  let dpr = 1;
+  let vw = 0;
+  let vh = 0;
+  let rafId = 0;
+  let lastWaveKey = -1;
+  let activeEffects = [];
+
+  function resize(){
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    vw = Math.max(1, window.innerWidth);
+    vh = Math.max(1, window.innerHeight);
+    canvas.width = Math.floor(vw * dpr);
+    canvas.height = Math.floor(vh * dpr);
+    canvas.style.width = vw + 'px';
+    canvas.style.height = vh + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function traceRoundRect(x, y, w, h, r){
+    const rr = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(x, y, w, h, rr);
+    } else {
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+  }
+
+  function filterTargets(rawIds){
+    const ids = Array.isArray(rawIds)
+      ? Array.from(new Set(rawIds.filter(id => typeof id === 'string' && /^[a-z0-9_-]+$/i.test(id) && id !== 'body' && id !== 'main')))
+      : [];
+    const els = [];
+    const seen = new Set();
+    ids.forEach(id => {
+      const el = document.querySelector('[data-el="' + CSS.escape(id) + '"]');
+      if (el && el !== document.body && !seen.has(el)) {
+        seen.add(el);
+        els.push(el);
+      }
+    });
+    return els;
+  }
+
+  function renderEffect(fx, now){
+    const el = fx.el;
+    if (!el || !el.isConnected) return false;
+    const rawRect = el.getBoundingClientRect();
+    if (rawRect.width < 2 || rawRect.height < 2) return fx.mode === 'skeleton';
+    if (rawRect.bottom < -32 || rawRect.top > vh + 32 || rawRect.right < -32 || rawRect.left > vw + 32) {
+      return fx.mode === 'skeleton' || (now - fx.startedAt) < fx.duration;
+    }
+
+    const isRoot = el === document.body || el.getAttribute('data-el') === 'main';
+    const compact = !isRoot && rawRect.width < 280 && rawRect.height < 96;
+    const pad = compact ? 4 : 0;
+    const x = isRoot ? 0 : Math.max(0, rawRect.left - pad);
+    const y = isRoot ? 0 : Math.max(0, rawRect.top - pad);
+    const w = isRoot ? vw : Math.min(vw - x, rawRect.width + pad * 2);
+    const h = isRoot ? vh : Math.min(vh - y, rawRect.height + pad * 2);
+    if (w < 4 || h < 4) return true;
+
+    const cs = window.getComputedStyle(el);
+    const parsedBr = parseFloat(cs.borderTopLeftRadius) || 0;
+    const br = isRoot ? 0 : Math.max(compact ? 8 : 4, Math.min(20, parsedBr));
+
+    const elapsed = Math.max(0, now - fx.startedAt);
+    const t = elapsed * 0.001;
+    const cx = x + w * 0.5;
+    const cy = y + h * 0.5;
+    const maxDist = Math.hypot(w * 0.5, h * 0.5) + 12;
+
+    // Small uniform pixel grid matching WaveguideBackground aesthetic
+    const spacing = isRoot ? 18 : compact ? 9 : 13;
+    const baseSize = compact ? 1.8 : 2.2;
+    const offsetX = x + ((w % spacing) * 0.5);
+    const offsetY = y + ((h % spacing) * 0.5);
+
+    let env = 1;
+    let burst = 0;
+    if (fx.mode === 'skeleton') {
+      env = Math.min(1, elapsed / 220);
+      if (fx.fadingOutAt !== null) {
+        const outP = (now - fx.fadingOutAt) / 260;
+        if (outP >= 1) return false;
+        env *= (1 - outP);
+      }
+    } else {
+      const p = elapsed / fx.duration;
+      if (p >= 1) return false;
+      const attack = Math.min(1, p / 0.12);
+      const decay = Math.exp(-p * 2.1) * (1 - p * p);
+      burst = attack * Math.max(0, decay);
+      env = Math.min(1, attack * Math.max(0, 1 - Math.pow(p, 2.2)));
+    }
+
+    ctx.save();
+    traceRoundRect(x, y, w, h, br);
+    ctx.clip();
+
+    // Very soft translucent veil so white pixels read gently on light or dark sections
+    const veilAlpha = fx.mode === 'skeleton' ? 0.16 * env : 0.08 * burst;
+    if (veilAlpha > 0.005) {
+      ctx.fillStyle = 'rgba(14, 14, 16, ' + veilAlpha.toFixed(3) + ')';
+      ctx.fillRect(x, y, w, h);
+    }
+
+    const pulseSpeed = Math.max(70, maxDist * 0.52);
+    for (let py = offsetY; py <= y + h; py += spacing) {
+      const dy = py - cy;
+      for (let px = offsetX; px <= x + w; px += spacing) {
+        const dx = px - cx;
+        const dist = Math.hypot(dx, dy);
+        let intensity = 0;
+
+        if (fx.mode === 'skeleton') {
+          // Slow, calm radial wave pulsing outward like it's thinking
+          const raw = 0.5 + 0.5 * Math.sin(dist * 0.032 - t * 1.45);
+          intensity = Math.pow(raw, 2.6);
+        } else {
+          // Single gentle outward pulse after a change lands
+          const ring = t * pulseSpeed;
+          const sigma = Math.max(30, Math.min(72, maxDist * 0.36));
+          intensity = Math.exp(-((dist - ring) * (dist - ring)) / (2 * sigma * sigma));
+        }
+
+        const alpha = (fx.mode === 'skeleton' ? 0.10 + intensity * 0.42 : intensity * 0.48) * env;
+        if (alpha < 0.015) continue;
+
+        const size = baseSize + intensity * 1.2;
+        ctx.fillStyle = 'rgba(255, 255, 255, ' + Math.min(0.56, alpha).toFixed(3) + ')';
+        ctx.fillRect(px - size * 0.5, py - size * 0.5, size, size);
+      }
+    }
+
+    ctx.restore();
+    return true;
+  }
+
+  function tick(now){
+    ctx.clearRect(0, 0, vw, vh);
+    activeEffects = activeEffects.filter(fx => renderEffect(fx, now));
+    if (activeEffects.length > 0) {
+      rafId = requestAnimationFrame(tick);
+    } else {
+      rafId = 0;
+      canvas.style.display = 'none';
+      ctx.clearRect(0, 0, vw, vh);
+    }
+  }
+
+  function ensureRunning(){
+    resize();
+    canvas.style.display = 'block';
+    if (!rafId) rafId = requestAnimationFrame(tick);
+  }
+
+  window.addEventListener('resize', () => {
+    if (activeEffects.length > 0) resize();
+  }, { passive: true });
+
+  window.addEventListener('message', e => {
+    const msg = e.data;
+    if (!msg || typeof msg !== 'object') return;
+    const now = performance.now();
+
+    if (msg.type === 'os-set-skeleton') {
+      const els = filterTargets(msg.ids);
+      activeEffects = activeEffects.filter(fx => fx.mode !== 'skeleton');
+      els.forEach(el => {
+        activeEffects.push({
+          el,
+          mode: 'skeleton',
+          startedAt: now,
+          duration: 0,
+          fadingOutAt: null,
+        });
+      });
+      if (els.length > 0) ensureRunning();
+    } else if (msg.type === 'os-clear-skeleton') {
+      activeEffects.forEach(fx => {
+        if (fx.mode === 'skeleton' && fx.fadingOutAt === null) fx.fadingOutAt = now;
+      });
+    } else if (msg.type === 'os-play-wave') {
+      if (typeof msg.key === 'number' && msg.key === lastWaveKey) return;
+      if (typeof msg.key === 'number') lastWaveKey = msg.key;
+      const els = filterTargets(msg.ids);
+      if (!els.length) return;
+      const elSet = new Set(els);
+      activeEffects = activeEffects.filter(fx => !elSet.has(fx.el) && fx.mode !== 'skeleton');
+      els.forEach((el, idx) => {
+        activeEffects.push({
+          el,
+          mode: 'commit',
+          startedAt: now + Math.min(120, idx * 45),
+          duration: 1800,
+          fadingOutAt: null,
+        });
+      });
+      ensureRunning();
+    }
+  });
+})();
+</script>`
+}
+
+export function diffSiteChangedTargets(baseRaw: Site, nextRaw: Site): string[] {
+  const base = normalizeSite(baseRaw)
+  const next = normalizeSite(nextRaw)
+  const changed = new Set<string>()
+
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+  if (base.accent !== next.accent) {
+    changed.add('hero-cta')
+    changed.add('hero-kicker')
+    if (next.sections.includes('pricing')) changed.add('section-pricing')
+  }
+  if (!same(base.branding, next.branding)) {
+    changed.add('header-cta')
+    changed.add('hero-title')
+    changed.add('hero-cta')
+  }
+  if (base.title !== next.title) changed.add('hero-title')
+  if (base.subtitle !== next.subtitle) changed.add('hero-subtitle')
+  if (base.compact !== next.compact || !same(base.heroOrder, next.heroOrder)) changed.add('section-hero')
+  if (!same(base.logo, next.logo)) {
+    changed.add('brand')
+    changed.add('footer-brand')
+  }
+  const basePagesMeta = (base.pages ?? []).map(p => ({ id: p.id, name: p.name, slug: p.slug }))
+  const nextPagesMeta = (next.pages ?? []).map(p => ({ id: p.id, name: p.name, slug: p.slug }))
+  if (!same(basePagesMeta, nextPagesMeta)) {
+    changed.add('header-nav')
+  }
+
+  const basePage = getActivePage(base)
+  const nextPage = getActivePage(next)
+  if (!same(basePage.sections, nextPage.sections)) {
+    const baseSet = new Set(basePage.sections)
+    for (const sec of nextPage.sections) {
+      if (!baseSet.has(sec)) changed.add(`section-${sec}`)
+    }
+    if (changed.size === 0) {
+      nextPage.sections.forEach((sec, idx) => {
+        if (basePage.sections[idx] !== sec) changed.add(`section-${sec}`)
+      })
+    }
+  }
+
+  if (!same(base.pricing, next.pricing)) changed.add('section-pricing')
+  if (!same(base.testimonials, next.testimonials)) changed.add('section-testimonials')
+  if (!same(base.faq, next.faq)) changed.add('section-faq')
+  if (!same(base.journeys, next.journeys)) {
+    const baseMap = new Map(base.journeys.map(j => [j.id, j]))
+    let addedOrChangedCard = false
+    for (const j of next.journeys) {
+      if (!same(baseMap.get(j.id), j)) {
+        changed.add(`card-${j.id}`)
+        addedOrChangedCard = true
+      }
+    }
+    if (!addedOrChangedCard) changed.add('section-journeys')
+  }
+
+  const textKeys = new Set([...Object.keys(base.textOverrides), ...Object.keys(next.textOverrides)])
+  for (const k of textKeys) {
+    if (base.textOverrides[k] !== next.textOverrides[k]) changed.add(k)
+  }
+
+  const styleKeys = new Set([...Object.keys(base.styles), ...Object.keys(next.styles)])
+  for (const k of styleKeys) {
+    if (!same(base.styles[k], next.styles[k])) changed.add(k)
+  }
+
+  const mediaKeys = new Set([...Object.keys(base.mediaOverrides), ...Object.keys(next.mediaOverrides)])
+  for (const k of mediaKeys) {
+    if (!same(base.mediaOverrides[k], next.mediaOverrides[k])) changed.add(k)
+  }
+
+  const baseLinks = base.linkOverrides ?? {}
+  const nextLinks = next.linkOverrides ?? {}
+  const linkKeys = new Set([...Object.keys(baseLinks), ...Object.keys(nextLinks)])
+  for (const k of linkKeys) {
+    if (baseLinks[k] !== nextLinks[k]) changed.add(k)
+  }
+
+  return Array.from(changed).filter(id => /^[a-z0-9_-]+$/i.test(id) && id !== 'body' && id !== 'main')
+}
+
 export function documentFor(
-  site: Site,
+  rawSite: Site,
   images: string[],
-  options?: { editMode?: boolean; selectedId?: string | null; selectedIds?: string[] },
+  options?: {
+    editMode?: boolean
+    selectedId?: string | null
+    selectedIds?: string[]
+    exportMultiPage?: boolean
+    abSpotlightIds?: string[]
+    initialScrollY?: number
+  },
 ) {
+  const site = normalizeSite(rawSite)
+  const pages = site.pages ?? defaultPages
+  const activePage = getActivePage(site)
   const txt = (id: string, fallback: string) => site.textOverrides[id] ?? fallback
   const media = (id: string, fallbackSrc: string, alt: string, className = '') => {
     const ov = site.mediaOverrides[id]
@@ -890,36 +2148,114 @@ export function documentFor(
     return `<img data-el="${id}" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${cls}${styleAttr(site.styles[id])}>`
   }
 
-  const ordered = site.sections.filter(id => id !== 'about' || site.about)
-  let sectionIndex = 0
+  const ctaTextColor = getReadableTextColor(site.accent)
+
+  const linkAttrs = (elId: string, fallbackHref: string, fallbackPageId?: string): string => {
+    const raw = (site.linkOverrides?.[elId] ?? '').trim()
+    if (raw) {
+      if (raw.startsWith('page:')) {
+        const pid = raw.slice(5)
+        const target = pages.find(p => p.id === pid)
+        if (target) return `href="#page-${escapeHtml(target.slug)}" data-page-link="${escapeHtml(target.id)}"`
+      }
+      if (raw.startsWith('#page-')) {
+        const slug = raw.slice(6)
+        const target = pages.find(p => p.slug === slug)
+        if (target) return `href="#page-${escapeHtml(target.slug)}" data-page-link="${escapeHtml(target.id)}"`
+      }
+      if (raw.startsWith('#')) {
+        return `href="${escapeHtml(raw)}" data-anchor-link="${escapeHtml(raw.slice(1))}"`
+      }
+      if (/^(mailto:|tel:)/i.test(raw)) {
+        return `href="${escapeHtml(raw)}" data-ext-link="1"`
+      }
+      const normalizedUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+      return `href="${escapeHtml(normalizedUrl)}" target="_blank" rel="noopener noreferrer" data-ext-link="1"`
+    }
+    if (fallbackPageId) {
+      const target = pages.find(p => p.id === fallbackPageId)
+      if (target) return `href="#page-${escapeHtml(target.slug)}" data-page-link="${escapeHtml(target.id)}"`
+    }
+    if (fallbackHref.startsWith('#')) {
+      return `href="${escapeHtml(fallbackHref)}" data-anchor-link="${escapeHtml(fallbackHref.slice(1))}"`
+    }
+    return `href="${escapeHtml(fallbackHref)}"`
+  }
 
   const heroRowHtml: Record<HeroBlockId, () => string> = {
     kicker: () => `<p data-el="hero-kicker" data-hero-row="kicker" class="kicker"${styleAttr(site.styles['hero-kicker'])}>${escapeHtml(txt('hero-kicker', 'The outdoors is calling'))}</p>`,
     title: () => `<h1 data-el="hero-title" data-hero-row="title"${styleAttr(site.styles['hero-title'])}>${escapeHtml(txt('hero-title', site.title))}</h1>`,
     subtitle: () => `<p data-el="hero-subtitle" data-hero-row="subtitle" class="intro"${styleAttr(site.styles['hero-subtitle'])}>${escapeHtml(txt('hero-subtitle', site.subtitle))}</p>`,
-    cta: () => `<a data-el="hero-cta" data-hero-row="cta" class="cta" href="#journeys"${styleAttr(site.styles['hero-cta'])}>${escapeHtml(txt('hero-cta', 'Explore journeys'))} <span class="arrow" aria-hidden="true">↗</span></a>`,
+    cta: () => `<a data-el="hero-cta" data-hero-row="cta" class="cta" ${linkAttrs('hero-cta', '#journeys')}${styleAttr(site.styles['hero-cta'])}>${escapeHtml(txt('hero-cta', 'Explore journeys'))} <span class="arrow" aria-hidden="true">↗</span></a>`,
   }
 
-  const blocks: Record<SectionId, () => string> = {
-    hero: () => `<div data-el="section-hero" data-section-id="hero" class="hero" id="top"${styleAttr(site.styles['section-hero'])}>${media('hero-img', images[0], 'Mountain peaks reflected in a dark alpine lake', 'hero-media')}<div data-el="hero-copy" class="hero-copy"${styleAttr(site.styles['hero-copy'])}>${site.heroOrder.map(id => heroRowHtml[id]()).join('')}</div></div>`,
-    journeys: () => {
-      sectionIndex += 1
-      const num = String(sectionIndex).padStart(2, '0')
-      const gridStyle = site.styles['journeys-grid']
-      const cardsHtml = site.journeys
-        .map((trip, i) => {
-          const cardId = `card-${trip.id}`
-          const imgSrc = images[trip.imageIndex] ?? images[1]
-          return `<details data-el="${cardId}" data-card-index="${i}"${styleAttr(site.styles[cardId])}${options?.editMode ? ' open' : ''}><summary>${media(`${cardId}-img`, imgSrc, trip.alt)}<span class="card-copy"><small data-el="${cardId}-place"${styleAttr(site.styles[`${cardId}-place`])}>${escapeHtml(txt(`${cardId}-place`, trip.place))}</small><strong data-el="${cardId}-name"${styleAttr(site.styles[`${cardId}-name`])}>${escapeHtml(txt(`${cardId}-name`, trip.name))}</strong><span data-el="${cardId}-details"${styleAttr(site.styles[`${cardId}-details`])}>${escapeHtml(txt(`${cardId}-details`, trip.details))}</span> <span aria-hidden="true">+</span></span></summary><p data-el="${cardId}-body" class="details"${styleAttr(site.styles[`${cardId}-body`])}>${escapeHtml(txt(`${cardId}-body`, trip.body))}</p></details>`
-        })
-        .join('')
-      return `<section data-el="section-journeys" data-section-id="journeys" id="journeys"${styleAttr(site.styles['section-journeys'])}><div data-el="journeys-head" class="section-head"${styleAttr(site.styles['journeys-head'])}><div><div data-el="journeys-label" class="section-label"${styleAttr(site.styles['journeys-label'])}>${escapeHtml(txt('journeys-label', `${num} / THE JOURNEYS`))}</div><h2 data-el="journeys-title"${styleAttr(site.styles['journeys-title'])}>${escapeHtml(txt('journeys-title', 'Out of the ordinary.'))}</h2></div><a data-el="journeys-all" class="all" href="#trip-list"${styleAttr(site.styles['journeys-all'])}>${escapeHtml(txt('journeys-all', 'All trips'))} <span aria-hidden="true">↗</span></a></div><div data-el="journeys-grid" class="cards" id="trip-list"${styleAttr(gridStyle)}>${cardsHtml}</div></section>`
-    },
-    about: () => {
-      sectionIndex += 1
-      const num = String(sectionIndex).padStart(2, '0')
-      return `<section data-el="section-about" data-section-id="about" id="about"${styleAttr(site.styles['section-about'])}><div data-el="about-label" class="section-label"${styleAttr(site.styles['about-label'])}>${escapeHtml(txt('about-label', `${num} / OUR STORY`))}</div><h2 data-el="about-title"${styleAttr(site.styles['about-title'])}>${escapeHtml(txt('about-title', 'Made for the long way home.'))}</h2><p data-el="about-body"${styleAttr(site.styles['about-body'])}>${escapeHtml(txt('about-body', 'Northline brings curious people together for small-group journeys led by local guides. Expect good company, wild landscapes, and time to take it all in.'))}</p></section>`
-    },
+  const renderPageSections = (ordered: SectionId[]) => {
+    let sectionIndex = 0
+    const blocks: Record<SectionId, () => string> = {
+      hero: () => `<div data-el="section-hero" data-section-id="hero" class="hero" id="top"${styleAttr(site.styles['section-hero'])}>${media('hero-img', images[0], 'Mountain peaks reflected in a dark alpine lake', 'hero-media')}<div data-el="hero-copy" class="hero-copy"${styleAttr(site.styles['hero-copy'])}>${site.heroOrder.map(id => heroRowHtml[id]()).join('')}</div></div>`,
+      journeys: () => {
+        sectionIndex += 1
+        const num = String(sectionIndex).padStart(2, '0')
+        const gridStyle = site.styles['journeys-grid']
+        const cardsHtml = site.journeys
+          .map((trip, i) => {
+            const cardId = `card-${trip.id}`
+            const imgSrc = images[trip.imageIndex] ?? images[1]
+            return `<details data-el="${cardId}" data-card-index="${i}"${styleAttr(site.styles[cardId])}${options?.editMode ? ' open' : ''}><summary>${media(`${cardId}-img`, imgSrc, trip.alt)}<span class="card-copy"><small data-el="${cardId}-place"${styleAttr(site.styles[`${cardId}-place`])}>${escapeHtml(txt(`${cardId}-place`, trip.place))}</small><strong data-el="${cardId}-name"${styleAttr(site.styles[`${cardId}-name`])}>${escapeHtml(txt(`${cardId}-name`, trip.name))}</strong><span data-el="${cardId}-details"${styleAttr(site.styles[`${cardId}-details`])}>${escapeHtml(txt(`${cardId}-details`, trip.details))}</span> <span aria-hidden="true">+</span></span></summary><p data-el="${cardId}-body" class="details"${styleAttr(site.styles[`${cardId}-body`])}>${escapeHtml(txt(`${cardId}-body`, trip.body))}</p></details>`
+          })
+          .join('')
+        return `<section data-el="section-journeys" data-section-id="journeys" id="journeys"${styleAttr(site.styles['section-journeys'])}><div data-el="journeys-head" class="section-head"${styleAttr(site.styles['journeys-head'])}><div><div data-el="journeys-label" class="section-label"${styleAttr(site.styles['journeys-label'])}>${escapeHtml(txt('journeys-label', `${num} / THE JOURNEYS`))}</div><h2 data-el="journeys-title"${styleAttr(site.styles['journeys-title'])}>${escapeHtml(txt('journeys-title', 'Out of the ordinary.'))}</h2></div><a data-el="journeys-all" class="all" ${linkAttrs('journeys-all', '#trip-list')}${styleAttr(site.styles['journeys-all'])}>${escapeHtml(txt('journeys-all', 'All trips'))} <span aria-hidden="true">↗</span></a></div><div data-el="journeys-grid" class="cards" id="trip-list"${styleAttr(gridStyle)}>${cardsHtml}</div></section>`
+      },
+      about: () => {
+        sectionIndex += 1
+        const num = String(sectionIndex).padStart(2, '0')
+        return `<section data-el="section-about" data-section-id="about" id="about"${styleAttr(site.styles['section-about'])}><div data-el="about-label" class="section-label"${styleAttr(site.styles['about-label'])}>${escapeHtml(txt('about-label', `${num} / OUR STORY`))}</div><h2 data-el="about-title"${styleAttr(site.styles['about-title'])}>${escapeHtml(txt('about-title', 'Made for the long way home.'))}</h2><p data-el="about-body"${styleAttr(site.styles['about-body'])}>${escapeHtml(txt('about-body', 'Northline brings curious people together for small-group journeys led by local guides. Expect good company, wild landscapes, and time to take it all in.'))}</p></section>`
+      },
+      pricing: () => {
+        sectionIndex += 1
+        const num = String(sectionIndex).padStart(2, '0')
+        const plans = site.pricing ?? defaultPricing
+        const plansHtml = plans
+          .map(plan => {
+            const planId = `plan-${plan.id}`
+            const feats = plan.features.map(f => `<li><span class="dot" aria-hidden="true"></span>${escapeHtml(f)}</li>`).join('')
+            return `<article data-el="${planId}" class="plan-card${plan.highlighted ? ' plan-featured' : ''}"${styleAttr(site.styles[planId])}>
+              <div class="plan-top"><strong data-el="${planId}-name"${styleAttr(site.styles[`${planId}-name`])}>${escapeHtml(txt(`${planId}-name`, plan.name))}</strong>${plan.highlighted ? `<span class="plan-badge">Popular</span>` : ''}</div>
+              <div class="plan-price"><span data-el="${planId}-price"${styleAttr(site.styles[`${planId}-price`])}>${escapeHtml(txt(`${planId}-price`, plan.price))}</span><small>${escapeHtml(plan.cadence)}</small></div>
+              <p data-el="${planId}-desc" class="plan-desc"${styleAttr(site.styles[`${planId}-desc`])}>${escapeHtml(txt(`${planId}-desc`, plan.description))}</p>
+              <ul class="plan-list">${feats}</ul>
+              <a data-el="${planId}-cta" class="plan-cta" ${linkAttrs(`${planId}-cta`, '#contact')}${styleAttr(site.styles[`${planId}-cta`])}>${escapeHtml(txt(`${planId}-cta`, plan.cta))} <span aria-hidden="true">↗</span></a>
+            </article>`
+          })
+          .join('')
+        return `<section data-el="section-pricing" data-section-id="pricing" id="pricing"${styleAttr(site.styles['section-pricing'])}><div class="section-head"><div><div data-el="pricing-label" class="section-label"${styleAttr(site.styles['pricing-label'])}>${escapeHtml(txt('pricing-label', `${num} / PRICING`))}</div><h2 data-el="pricing-title"${styleAttr(site.styles['pricing-title'])}>${escapeHtml(txt('pricing-title', 'Clear rates, zero surprises.'))}</h2><p data-el="pricing-subtitle" class="sub"${styleAttr(site.styles['pricing-subtitle'])}>${escapeHtml(txt('pricing-subtitle', 'Every tier includes certified local guides, curated routes, and small-group pacing.'))}</p></div></div><div data-el="pricing-grid" class="plans"${styleAttr(site.styles['pricing-grid'])}>${plansHtml}</div></section>`
+      },
+      testimonials: () => {
+        sectionIndex += 1
+        const num = String(sectionIndex).padStart(2, '0')
+        const items = site.testimonials ?? defaultTestimonials
+        const html = items
+          .map(item => {
+            const tid = `testimonial-${item.id}`
+            return `<blockquote data-el="${tid}" class="quote-card"${styleAttr(site.styles[tid])}><p data-el="${tid}-quote"${styleAttr(site.styles[`${tid}-quote`])}>“${escapeHtml(txt(`${tid}-quote`, item.quote))}”</p><footer><strong data-el="${tid}-author"${styleAttr(site.styles[`${tid}-author`])}>${escapeHtml(txt(`${tid}-author`, item.author))}</strong><span data-el="${tid}-role"${styleAttr(site.styles[`${tid}-role`])}>${escapeHtml(txt(`${tid}-role`, item.role))}</span></footer></blockquote>`
+          })
+          .join('')
+        return `<section data-el="section-testimonials" data-section-id="testimonials" id="testimonials"${styleAttr(site.styles['section-testimonials'])}><div data-el="testimonials-label" class="section-label"${styleAttr(site.styles['testimonials-label'])}>${escapeHtml(txt('testimonials-label', `${num} / FIELD NOTES`))}</div><h2 data-el="testimonials-title"${styleAttr(site.styles['testimonials-title'])}>${escapeHtml(txt('testimonials-title', 'Stories from the trail.'))}</h2><div data-el="testimonials-grid" class="quotes"${styleAttr(site.styles['testimonials-grid'])}>${html}</div></section>`
+      },
+      faq: () => {
+        sectionIndex += 1
+        const num = String(sectionIndex).padStart(2, '0')
+        const items = site.faq ?? defaultFaq
+        const html = items
+          .map((item, idx) => {
+            const fid = `faq-item-${item.id}`
+            return `<details data-el="${fid}" class="faq-item"${idx === 0 || options?.editMode ? ' open' : ''}${styleAttr(site.styles[fid])}><summary><span data-el="${fid}-q"${styleAttr(site.styles[`${fid}-q`])}>${escapeHtml(txt(`${fid}-q`, item.question))}</span><span aria-hidden="true">+</span></summary><p data-el="${fid}-a" class="details"${styleAttr(site.styles[`${fid}-a`])}>${escapeHtml(txt(`${fid}-a`, item.answer))}</p></details>`
+          })
+          .join('')
+        return `<section data-el="section-faq" data-section-id="faq" id="faq"${styleAttr(site.styles['section-faq'])}><div data-el="faq-label" class="section-label"${styleAttr(site.styles['faq-label'])}>${escapeHtml(txt('faq-label', `${num} / FAQ`))}</div><h2 data-el="faq-title"${styleAttr(site.styles['faq-title'])}>${escapeHtml(txt('faq-title', 'Good to know before you go.'))}</h2><div data-el="faq-list" class="faq-list"${styleAttr(site.styles['faq-list'])}>${html}</div></section>`
+      },
+    }
+    return ordered.map(id => blocks[id]()).join('\n  ')
   }
 
   const colorFor = (style?: ElementStyle) =>
@@ -929,13 +2265,18 @@ export function documentFor(
   const headerColor = colorFor(site.styles.header)
   const journeysColor = colorFor(site.styles['section-journeys']) ?? mainColor ?? bodyColor
   const aboutColor = colorFor(site.styles['section-about']) ?? mainColor ?? bodyColor
+  const pricingColor = colorFor(site.styles['section-pricing']) ?? mainColor ?? bodyColor
+  const testimonialsColor = colorFor(site.styles['section-testimonials']) ?? mainColor ?? bodyColor
+  const faqColor = colorFor(site.styles['section-faq']) ?? mainColor ?? bodyColor
   const heroColor = colorFor(site.styles['section-hero'])
-  const ctaTextColor = getReadableTextColor(site.accent)
 
   const cascadeRules = [
     headerColor ? `header nav a,header .header-cta{color:${headerColor}}header .header-cta{border-color:${headerColor}}` : '',
     journeysColor ? `#journeys .section-label,#journeys h2,#journeys .all{color:${journeysColor}}` : '',
     aboutColor ? `#about .section-label,#about h2,#about p{color:${aboutColor}}` : '',
+    pricingColor ? `#pricing .section-label,#pricing h2,#pricing .sub{color:${pricingColor}}` : '',
+    testimonialsColor ? `#testimonials .section-label,#testimonials h2{color:${testimonialsColor}}` : '',
+    faqColor ? `#faq .section-label,#faq h2{color:${faqColor}}` : '',
     heroColor ? `.hero .kicker,.hero h1,.hero .intro{color:${heroColor}}` : '',
   ].filter(Boolean).join('')
 
@@ -949,6 +2290,15 @@ export function documentFor(
     site.logo && site.logo.kind === 'custom' && site.logo.font !== 'manrope'
       ? `@import url('https://fonts.googleapis.com/css2?family=${getLogoFont(site.logo.font).googleParam}&display=swap');`
       : ''
+  const elementFontImports = Array.from(
+    new Set(
+      Object.values(site.styles)
+        .map(st => extractFontFamilyName(st?.fontFamily))
+        .filter(fam => fam && fam.toLowerCase() !== 'manrope')
+        .map(fam => getGoogleFontImportRule(fam))
+        .filter(Boolean),
+    ),
+  ).join('\n  ')
   const headerBrandInner = site.logo
     ? renderSiteLogoHtml(site.logo, 'header')
     : `<svg width="25" height="21" viewBox="0 0 30 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m1 21 10-16 6 9 4-6 8 13H1Zm6-9 4 2 3-3"/></svg>${escapeHtml(txt('brand', 'NORTHLINE'))}`
@@ -956,242 +2306,239 @@ export function documentFor(
     ? renderSiteLogoHtml(site.logo, 'footer')
     : escapeHtml(txt('footer-brand', 'NORTHLINE'))
 
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Northline — Guided adventures</title><style>
+  const navLinksHtml = pages
+    .map(p => {
+      const isActive = p.id === activePage.id
+      return `<a data-el="nav-page-${escapeHtml(p.id)}" ${linkAttrs(`nav-page-${p.id}`, `#page-${p.slug}`, p.id)} class="${isActive ? 'active-nav' : ''}"${styleAttr(site.styles[`nav-page-${p.id}`])}>${escapeHtml(txt(`nav-page-${p.id}`, p.name))}</a>`
+    })
+    .join('')
+
+  const siteModules = site.modules ?? []
+  const moduleById = new Map(siteModules.map(m => [m.id, m]))
+  const renderSinglePage = (p: SitePage) => {
+    if (p.moduleId && moduleById.has(p.moduleId)) {
+      return renderModulePageHtml(moduleById.get(p.moduleId)!, site, images, styleAttr)
+    }
+    return renderPageSections(p.sections)
+  }
+
+  const mainContentHtml = options?.exportMultiPage
+    ? pages
+        .map(p => `<div data-export-page="${escapeHtml(p.id)}" data-export-slug="${escapeHtml(p.slug)}" style="display:${p.id === activePage.id ? 'block' : 'none'}">${renderSinglePage(p)}</div>`)
+        .join('\n  ')
+    : renderSinglePage(activePage)
+  const hasModules = siteModules.length > 0
+
+  const navScript = options?.exportMultiPage
+    ? `<script>(function(){const pages=Array.from(document.querySelectorAll('[data-export-page]'));const links=Array.from(document.querySelectorAll('[data-page-link]'));function show(id,hash){pages.forEach(p=>p.style.display=p.dataset.exportPage===id?'block':'none');links.forEach(a=>a.classList.toggle('active-nav',a.dataset.pageLink===id));if(hash){const target=document.getElementById(hash);if(target){target.scrollIntoView({behavior:'smooth'});return;}}window.scrollTo(0,0);}document.addEventListener('click',e=>{const pl=e.target&&e.target.closest?e.target.closest('[data-page-link]'):null;if(pl){e.preventDefault();show(pl.dataset.pageLink);history.replaceState(null,'',pl.getAttribute('href'));return;}const al=e.target&&e.target.closest?e.target.closest('[data-anchor-link],a[href^="#"]'):null;if(al){const href=al.getAttribute('href')||'';if(!href.startsWith('#')||href.startsWith('#page-'))return;const id=href.slice(1);const el=document.getElementById(id);if(el){e.preventDefault();el.scrollIntoView({behavior:'smooth'});}}});const init=location.hash.replace(/^#page-/,'');const hit=pages.find(p=>p.dataset.exportSlug===init);if(hit)show(hit.dataset.exportPage);})();</script>`
+    : `<script>(function(){document.addEventListener('click',function(e){if(document.body.dataset.osEditing==='true')return;var raw=e.target;var node=raw&&raw.nodeType===1?raw:(raw&&raw.parentElement?raw.parentElement:null);if(!node||!node.closest)return;var pl=node.closest('[data-page-link]');if(pl){e.preventDefault();var pid=pl.getAttribute('data-page-link');if(pid)parent.postMessage({type:'os-navigate-page',pageId:pid},'*');return;}var a=node.closest('a[href]');if(!a)return;var href=a.getAttribute('href')||'';var lower=href.toLowerCase();if(a.hasAttribute('data-ext-link')||lower.indexOf('http://')===0||lower.indexOf('https://')===0||lower.indexOf('mailto:')===0||lower.indexOf('tel:')===0){return;}if(href.startsWith('#page-')){e.preventDefault();parent.postMessage({type:'os-navigate-page-slug',slug:href.slice(6)},'*');return;}if(href.startsWith('#')){var id=href.slice(1);if(id==='top'){e.preventDefault();window.scrollTo({top:0,behavior:'smooth'});return;}var target=document.getElementById(id);if(target){e.preventDefault();target.scrollIntoView({behavior:'smooth'});return;}e.preventDefault();parent.postMessage({type:'os-navigate-section',sectionId:id},'*');}},true);document.addEventListener('contextmenu',function(e){if(document.body.dataset.osEditing==='true')return;var raw=e.target;var node=raw&&raw.nodeType===1?raw:(raw&&raw.parentElement?raw.parentElement:null);var el=node&&node.closest?node.closest('[data-el]'):null;if(!el)return;var id=el.getAttribute('data-el');if(!id)return;e.preventDefault();parent.postMessage({type:'os-context-menu-browse',id:id,tag:(el.tagName||'div').toLowerCase(),label:el.getAttribute('data-label')||id,kind:(el.tagName==='IMG'||el.tagName==='VIDEO')?'media':(/^(H1|H2|H3|H4|P|A|BUTTON|SPAN|SMALL|STRONG|BLOCKQUOTE|SUMMARY)$/.test(el.tagName)?'text':'container'),text:(el.innerText||'').trim().slice(0,220),src:(el.getAttribute&&el.getAttribute('src'))||'',mediaKind:el.tagName==='VIDEO'?'video':(el.tagName==='IMG'?'image':undefined),clientX:e.clientX,clientY:e.clientY},'*');});})();</script>`
+
+  const safeSpotlightIds = (options?.abSpotlightIds ?? []).filter(id => /^[a-z0-9_-]+$/i.test(id))
+  const isWholePageSpot = safeSpotlightIds.includes('body') || safeSpotlightIds.includes('main')
+  const hasSpotlight = safeSpotlightIds.length > 0 && !isWholePageSpot && !options?.exportMultiPage
+  const spotlightCss = hasSpotlight
+    ? `
+      body.os-ab-focus header,
+      body.os-ab-focus footer,
+      body.os-ab-focus main > section,
+      body.os-ab-focus main > .hero{transition:filter 220ms ease,opacity 220ms ease;filter:brightness(0.28);opacity:0.42}
+      ${safeSpotlightIds
+        .map(
+          id =>
+            `body.os-ab-focus [data-el="${id}"], body.os-ab-focus main > section:has([data-el="${id}"]), body.os-ab-focus main > .hero:has([data-el="${id}"]), body.os-ab-focus header:has([data-el="${id}"]), body.os-ab-focus footer:has([data-el="${id}"])`,
+        )
+        .join(', ')}{filter:none!important;opacity:1!important;box-shadow:none!important;outline:none!important}
+    `
+    : ''
+  const restoreScrollY =
+    typeof options?.initialScrollY === 'number' && options.initialScrollY > 0 && !options?.exportMultiPage
+      ? Math.round(options.initialScrollY)
+      : 0
+  const scrollRestoreScript = restoreScrollY
+    ? `<script>(function(){var y=${restoreScrollY};function go(){window.scrollTo({top:y,behavior:'instant'});}go();requestAnimationFrame(go);})();</script>`
+    : ''
+  const spotlightScript = hasSpotlight
+    ? `<script>(function(){var ids=${JSON.stringify(safeSpotlightIds)};setTimeout(function(){for(var i=0;i<ids.length;i++){var el=document.querySelector('[data-el="'+ids[i]+'"]');if(el){var r=el.getBoundingClientRect();var y=Math.max(0,r.top+window.scrollY-Math.max(0,(window.innerHeight-r.height)/2));window.scrollTo({top:y,behavior:'smooth'});break;}}},60);})();</script>`
+    : ''
+  const baseTransitionCss = options?.exportMultiPage
+    ? ''
+    : `header,main,section,footer,[data-el]{transition:background-color 280ms ease,color 280ms ease,border-color 280ms ease,opacity 260ms ease,box-shadow 280ms ease}
+       @media(prefers-reduced-motion:reduce){body.os-ab-focus::after{animation:none!important}}`
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(txt('brand', 'Northline'))} — ${escapeHtml(activePage.name)}</title><style>
   @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
   ${logoFontImport}
-  *{box-sizing:border-box}body{margin:0;color:#20241e;background:#f3f3eb;font:14px Manrope,Arial,sans-serif}a{color:inherit;text-decoration:none}a:focus-visible,summary:focus-visible{outline:2px solid currentColor;outline-offset:3px}h1,h2,h3,p{margin:0}svg{vertical-align:middle;flex-shrink:0}
-  header{height:64px;background:#151a16;color:#f8f8f1;padding:0 5%;display:flex;align-items:center;justify-content:space-between;gap:12px}header a,nav a{min-height:44px;display:inline-flex;align-items:center;justify-content:center}.brand{font-size:17px;font-weight:800;letter-spacing:.13em;gap:9px}nav{display:flex;gap:clamp(12px,3vw,32px);font-weight:600;color:#e4e7dd}nav a:hover,.all:hover{text-decoration:underline}.header-cta{border:1px solid #737c70;border-radius:6px;padding:0 13px;font-weight:700;white-space:nowrap}
-  .hero{min-height:${site.compact ? 365 : 438}px;position:relative;isolation:isolate;display:flex;align-items:end;color:white;padding:54px 5% 49px;background:#202e29}.hero-media,.hero:after{z-index:-1;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 57%}.hero:after{content:"";pointer-events:none;background:linear-gradient(90deg,rgba(9,19,16,.83),rgba(9,19,16,.43) 56%,rgba(9,19,16,.15)),linear-gradient(0deg,rgba(8,17,15,.48),transparent 66%)}.hero-copy{position:relative;z-index:1;display:flex;flex-direction:column;align-items:flex-start}
-  .kicker{text-transform:uppercase;font-size:12px;font-weight:800;letter-spacing:.19em;color:${site.accent};display:flex;align-items:center;gap:9px}.kicker:before{content:"";width:18px;height:1px;background:currentColor}h1{font-size:clamp(42px,7.6vw,90px);line-height:.99;letter-spacing:-.075em;font-weight:800;max-width:15ch;margin:17px 0 15px;white-space:pre-line;overflow-wrap:anywhere}.intro{max-width:385px;color:#f0f3eb;line-height:1.55;font-size:15px}.cta{min-height:44px;display:inline-flex;align-items:center;gap:19px;margin-top:23px;padding:0 14px;background:${site.accent};color:${ctaTextColor};border-radius:6px;font-weight:800}.arrow{font-size:18px;line-height:1}
-  section{padding:32px 5% 38px}.section-label{color:#435239;font-size:12px;font-weight:800;letter-spacing:.18em}.section-head{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:17px}h2{font-size:clamp(27px,4vw,42px);letter-spacing:-.065em;line-height:1.1;margin-top:6px}.all{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-weight:800;text-align:right}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}details{min-width:0;border-radius:8px;overflow:hidden;background:#e5e9da}details img,details video{width:100%;aspect-ratio:1.65;object-fit:cover;display:block;background:#364b40;color:#fff}summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}.card-copy{padding:13px;display:block}.card-copy strong{display:block;font-size:17px;margin:3px 0}.card-copy small{font-size:12px}.details{padding:0 13px 14px;line-height:1.55}section p{line-height:1.6;margin-top:10px;max-width:50ch}footer{padding:24px 5%;background:#151a16;color:#f8f8f1;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}footer a{display:inline-flex;align-items:center;min-height:44px;text-decoration:underline}
+  ${elementFontImports}
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+  body{margin:0;color:#1d221c;background:#f3f3eb;font:15px/1.6 Manrope,Arial,sans-serif;overflow-x:hidden}
+  a{color:inherit;text-decoration:none}
+  a:focus-visible,summary:focus-visible,button:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+  h1,h2,h3,p,blockquote{margin:0}
+  svg{vertical-align:middle;flex-shrink:0}
+  header{position:relative;z-index:50;min-height:72px;background:#111512;color:#f6f7f2;padding:0 clamp(20px,5vw,64px);border-bottom:1px solid rgba(255,255,255,.08)}
+  .header-inner{max-width:1160px;margin:0 auto;min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+  header a,nav a{min-height:40px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+  .brand{font-size:15px;font-weight:800;letter-spacing:.12em;gap:10px;flex-shrink:0}
+  nav{display:flex;align-items:center;gap:clamp(16px,2.6vw,32px);font-size:14px;font-weight:500;color:rgba(246,247,242,.72)}
+  nav a{transition:color 180ms ease}
+  nav a:hover{color:#fff}
+  nav a.active-nav{color:#fff;font-weight:600;text-decoration:underline;text-underline-offset:8px;text-decoration-thickness:1.5px}
+  .header-cta{border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:8px;padding:0 16px;height:40px;font-size:13px;font-weight:700;flex-shrink:0;transition:background-color 180ms ease,color 180ms ease,border-color 180ms ease,transform 180ms ease}
+  .header-cta:hover{background:color-mix(in srgb,currentColor 10%,transparent);border-color:color-mix(in srgb,currentColor 55%,transparent)}
+  .hero{min-height:${site.compact ? 'clamp(340px,46vh,460px)' : 'clamp(440px,64vh,620px)'};position:relative;isolation:isolate;display:flex;align-items:flex-end;color:#fff;padding:clamp(48px,7vw,88px) clamp(20px,5vw,64px);background:#16201c}
+  .hero-media,.hero:after{z-index:-1;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 55%}
+  .hero:after{content:"";pointer-events:none;background:linear-gradient(90deg,rgba(8,14,11,.84),rgba(8,14,11,.46) 55%,rgba(8,14,11,.14)),linear-gradient(0deg,rgba(8,14,11,.62),transparent 62%)}
+  .hero-copy{position:relative;z-index:1;width:100%;max-width:1160px;margin:0 auto;display:flex;flex-direction:column;align-items:flex-start}
+  .kicker{text-transform:uppercase;font-size:11.5px;font-weight:700;letter-spacing:.14em;color:${site.accent};display:inline-flex;align-items:center;gap:10px}
+  .kicker:before{content:"";width:20px;height:1px;background:currentColor;opacity:.85}
+  h1{font-size:clamp(38px,6vw,74px);line-height:1.04;letter-spacing:-.035em;font-weight:800;max-width:16ch;margin:16px 0 18px;white-space:pre-line;overflow-wrap:anywhere;text-wrap:balance}
+  .intro{max-width:48ch;color:rgba(245,247,241,.9);line-height:1.65;font-size:clamp(15px,1.25vw,17px)}
+  .cta{min-height:46px;display:inline-flex;align-items:center;gap:14px;margin-top:26px;padding:0 22px;background:${site.accent};color:${ctaTextColor};border-radius:8px;font-size:14px;font-weight:700;transition:transform 180ms cubic-bezier(.16,1,.3,1),filter 180ms ease}
+  .cta:hover{transform:translateY(-1px);filter:brightness(1.04)}
+  .arrow{font-size:16px;line-height:1}
+  main > section{padding:clamp(56px,7vw,92px) clamp(20px,5vw,64px);border-radius:0}
+  main > section:not([data-inset]),main > .hero:not([data-inset]),header:not([data-inset]),footer:not([data-inset]){border-radius:0!important}
+  main > section > *{max-width:1160px;margin-left:auto;margin-right:auto}
+  .section-label{font-size:11.5px;font-weight:700;letter-spacing:.13em;text-transform:uppercase;color:color-mix(in srgb,currentColor 62%,transparent);margin-bottom:10px}
+  .section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:clamp(24px,3.2vw,36px);flex-wrap:wrap}
+  h2{font-size:clamp(28px,3.6vw,44px);letter-spacing:-.025em;line-height:1.12;font-weight:700;text-wrap:balance}
+  .sub{color:color-mix(in srgb,currentColor 72%,transparent);margin-top:12px;max-width:58ch;line-height:1.65;font-size:15.5px}
+  section p{line-height:1.68;margin-top:14px;max-width:60ch;font-size:15.5px;color:color-mix(in srgb,currentColor 80%,transparent)}
+  .about-inner{max-width:740px}
+  .about-inner h2{font-size:clamp(30px,4vw,48px);line-height:1.1}
+  .about-inner p{font-size:clamp(16px,1.35vw,18px);line-height:1.72;margin-top:18px;max-width:60ch}
+  section[style*="text-align:center"],section[style*="text-align: center"],
+  main[style*="text-align:center"],main[style*="text-align: center"],
+  body[style*="text-align:center"],body[style*="text-align: center"],
+  div[style*="text-align:center"],div[style*="text-align: center"],
+  .hero[style*="text-align:center"],.hero[style*="text-align: center"],
+  .hero-copy[style*="text-align:center"],.hero-copy[style*="text-align: center"]{text-align:center}
+  section[style*="text-align:center"] .hero-copy,section[style*="text-align: center"] .hero-copy,
+  main[style*="text-align:center"] .hero-copy,main[style*="text-align: center"] .hero-copy,
+  body[style*="text-align:center"] .hero-copy,body[style*="text-align: center"] .hero-copy,
+  .hero[style*="text-align:center"] .hero-copy,.hero[style*="text-align: center"] .hero-copy,
+  .hero-copy[style*="text-align:center"],.hero-copy[style*="text-align: center"]{align-items:center!important;text-align:center!important}
+  section[style*="text-align:center"] .kicker,section[style*="text-align: center"] .kicker,
+  main[style*="text-align:center"] .kicker,main[style*="text-align: center"] .kicker,
+  body[style*="text-align:center"] .kicker,body[style*="text-align: center"] .kicker,
+  div[style*="text-align:center"] .kicker,div[style*="text-align: center"] .kicker,
+  .hero[style*="text-align:center"] .kicker,.hero[style*="text-align: center"] .kicker{justify-content:center;margin-left:auto;margin-right:auto}
+  section[style*="text-align:center"] h1,section[style*="text-align: center"] h1,
+  section[style*="text-align:center"] h2,section[style*="text-align: center"] h2,
+  section[style*="text-align:center"] h3,section[style*="text-align: center"] h3,
+  section[style*="text-align:center"] p,section[style*="text-align: center"] p,
+  section[style*="text-align:center"] .intro,section[style*="text-align: center"] .intro,
+  section[style*="text-align:center"] .sub,section[style*="text-align: center"] .sub,
+  section[style*="text-align:center"] .about-inner,section[style*="text-align: center"] .about-inner,
+  section[style*="text-align:center"] .cta,section[style*="text-align: center"] .cta,
+  section[style*="text-align:center"] .all,section[style*="text-align: center"] .all,
+  div[style*="text-align:center"] > h1,div[style*="text-align: center"] > h1,
+  div[style*="text-align:center"] > h2,div[style*="text-align: center"] > h2,
+  div[style*="text-align:center"] > h3,div[style*="text-align: center"] > h3,
+  div[style*="text-align:center"] > p,div[style*="text-align: center"] > p,
+  div[style*="text-align:center"] > .intro,div[style*="text-align: center"] > .intro,
+  div[style*="text-align:center"] > .sub,div[style*="text-align: center"] > .sub,
+  div[style*="text-align:center"] > .cta,div[style*="text-align: center"] > .cta,
+  div[style*="text-align:center"] > .all,div[style*="text-align: center"] > .all,
+  main[style*="text-align:center"] h1,main[style*="text-align: center"] h1,
+  main[style*="text-align:center"] h2,main[style*="text-align: center"] h2,
+  main[style*="text-align:center"] p,main[style*="text-align: center"] p,
+  main[style*="text-align:center"] .intro,main[style*="text-align: center"] .intro,
+  main[style*="text-align:center"] .sub,main[style*="text-align: center"] .sub,
+  main[style*="text-align:center"] .cta,main[style*="text-align: center"] .cta,
+  body[style*="text-align:center"] h1,body[style*="text-align: center"] h1,
+  body[style*="text-align:center"] h2,body[style*="text-align: center"] h2,
+  body[style*="text-align:center"] p,body[style*="text-align: center"] p,
+  body[style*="text-align:center"] .intro,body[style*="text-align: center"] .intro,
+  body[style*="text-align:center"] .sub,body[style*="text-align: center"] .sub,
+  body[style*="text-align:center"] .cta,body[style*="text-align: center"] .cta{margin-left:auto;margin-right:auto}
+  section[style*="text-align:center"] .section-head,section[style*="text-align: center"] .section-head,
+  main[style*="text-align:center"] .section-head,main[style*="text-align: center"] .section-head,
+  body[style*="text-align:center"] .section-head,body[style*="text-align: center"] .section-head{flex-direction:column;align-items:center;justify-content:center;text-align:center}
+  section[style*="text-align:center"] .card-copy,section[style*="text-align: center"] .card-copy,
+  div[style*="text-align:center"] .card-copy,div[style*="text-align: center"] .card-copy{align-items:center;text-align:center}
+  section[style*="text-align:center"] .card-meta,section[style*="text-align: center"] .card-meta,
+  div[style*="text-align:center"] .card-meta,div[style*="text-align: center"] .card-meta{justify-content:center}
+  section[style*="text-align:center"] .plan-card,section[style*="text-align: center"] .plan-card,
+  div[style*="text-align:center"] .plan-card,div[style*="text-align: center"] .plan-card{align-items:center;text-align:center}
+  section[style*="text-align:center"] .plan-top,section[style*="text-align: center"] .plan-top,
+  section[style*="text-align:center"] .plan-price,section[style*="text-align: center"] .plan-price,
+  section[style*="text-align:center"] .plan-list li,section[style*="text-align: center"] .plan-list li,
+  div[style*="text-align:center"] .plan-top,div[style*="text-align: center"] .plan-top,
+  div[style*="text-align:center"] .plan-price,div[style*="text-align: center"] .plan-price,
+  div[style*="text-align:center"] .plan-list li,div[style*="text-align: center"] .plan-list li{justify-content:center}
+  section[style*="text-align:center"] .plan-cta,section[style*="text-align: center"] .plan-cta,
+  div[style*="text-align:center"] .plan-cta,div[style*="text-align: center"] .plan-cta{align-self:center}
+  section[style*="text-align:center"] .quote-card,section[style*="text-align: center"] .quote-card,
+  section[style*="text-align:center"] .quote-card footer,section[style*="text-align: center"] .quote-card footer,
+  div[style*="text-align:center"] .quote-card,div[style*="text-align: center"] .quote-card,
+  div[style*="text-align:center"] .quote-card footer,div[style*="text-align: center"] .quote-card footer{align-items:center;text-align:center}
+  header[style*="text-align:center"] .header-inner,header[style*="text-align: center"] .header-inner,
+  footer[style*="text-align:center"] .footer-inner,footer[style*="text-align: center"] .footer-inner{flex-direction:column;justify-content:center;text-align:center;padding:12px 0}
+  .all{display:inline-flex;align-items:center;gap:8px;min-height:40px;font-size:14px;font-weight:700;white-space:nowrap;border-bottom:1px solid color-mix(in srgb,currentColor 28%,transparent);transition:border-color 180ms ease}
+  .all:hover{border-color:currentColor}
+  .cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:stretch}
+  .cards details{min-width:0;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 11%,transparent);transition:border-color 180ms ease,transform 200ms cubic-bezier(.16,1,.3,1)}
+  .cards details:hover{border-color:color-mix(in srgb,currentColor 24%,transparent);transform:translateY(-2px)}
+  details img,details video{width:100%;aspect-ratio:1.55;object-fit:cover;display:block;background:#2b3a32;color:#fff}
+  summary{cursor:pointer;list-style:none}
+  summary::-webkit-details-marker{display:none}
+  .card-copy{padding:18px;display:flex;flex-direction:column;gap:5px}
+  .card-copy small{font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:color-mix(in srgb,currentColor 60%,transparent)}
+  .card-copy strong{display:block;font-size:18px;font-weight:700;letter-spacing:-.015em;line-height:1.25}
+  .card-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px;color:color-mix(in srgb,currentColor 72%,transparent);font-variant-numeric:tabular-nums}
+  .toggle-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;font-size:19px;font-weight:400;line-height:1;color:color-mix(in srgb,currentColor 72%,transparent);transition:transform 200ms cubic-bezier(.16,1,.3,1),color 180ms ease}
+  details[open] > summary .toggle-icon{transform:rotate(45deg);color:currentColor}
+  .details{padding:0 18px 20px;margin-top:0;line-height:1.65;font-size:14px;color:color-mix(in srgb,currentColor 78%,transparent);max-width:none}
+  .plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:stretch}
+  .plan-card{display:flex;flex-direction:column;gap:14px;border-radius:14px;padding:28px;background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 11%,transparent)}
+  .plan-card.plan-featured{background:#121713;color:#f5f7f0;border-color:#121713}
+  .plan-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+  .plan-top strong{font-size:16px;font-weight:700;letter-spacing:-.01em}
+  .plan-badge{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:${site.accent}}
+  .plan-price{display:flex;align-items:baseline;gap:8px;font-variant-numeric:tabular-nums;padding-top:4px}
+  .plan-price span{font-size:38px;font-weight:800;letter-spacing:-.03em;line-height:1}
+  .plan-price small{font-size:13px;color:color-mix(in srgb,currentColor 62%,transparent)}
+  .plan-desc{font-size:14px;line-height:1.6;color:color-mix(in srgb,currentColor 74%,transparent);margin-top:0}
+  .plan-list{list-style:none;padding:14px 0 0;margin:2px 0 8px;border-top:1px solid color-mix(in srgb,currentColor 11%,transparent);display:flex;flex-direction:column;gap:10px;font-size:13.5px}
+  .plan-list li{display:flex;align-items:center;gap:10px;color:color-mix(in srgb,currentColor 85%,transparent)}
+  .plan-list .dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.45;flex-shrink:0}
+  .plan-cta{margin-top:auto;min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:8px;font-size:14px;font-weight:700;background:#121713;color:#f5f7f0;padding:0 18px;transition:transform 180ms ease,filter 180ms ease}
+  .plan-cta:hover{transform:translateY(-1px);filter:brightness(1.06)}
+  .plan-featured .plan-cta{background:${site.accent};color:${ctaTextColor}}
+  .quotes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:stretch}
+  .quote-card{display:flex;flex-direction:column;justify-content:space-between;gap:24px;border-radius:14px;padding:28px;background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 11%,transparent)}
+  .quote-card p{font-size:15px;line-height:1.68;margin-top:0;color:color-mix(in srgb,currentColor 88%,transparent)}
+  .quote-card footer{background:transparent;border-top:1px solid color-mix(in srgb,currentColor 11%,transparent);padding:14px 0 0;color:color-mix(in srgb,currentColor 68%,transparent);display:flex;flex-direction:column;align-items:flex-start;gap:2px;font-size:12.5px}
+  .quote-card footer strong{color:currentColor;font-size:13.5px;font-weight:700}
+  .faq-layout{display:grid;grid-template-columns:minmax(0,0.85fr) minmax(0,1.15fr);gap:clamp(28px,5vw,72px);align-items:start}
+  .faq-head{position:sticky;top:24px}
+  .faq-list{display:flex;flex-direction:column;width:100%;border-top:1px solid color-mix(in srgb,currentColor 15%,transparent)}
+  .faq-item{background:transparent;border-radius:0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent)}
+  .faq-item summary{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:20px 0;font-weight:600;font-size:16px;line-height:1.4;transition:color 180ms ease}
+  .faq-item summary:hover .toggle-icon{color:currentColor}
+  .faq-item .details{padding:0 0 22px;margin-top:0;font-size:14.5px;line-height:1.68;color:color-mix(in srgb,currentColor 72%,transparent);max-width:62ch}
+  section[style*="text-align:center"] .faq-layout,section[style*="text-align: center"] .faq-layout{grid-template-columns:1fr;max-width:780px}
+  section[style*="text-align:center"] .faq-head,section[style*="text-align: center"] .faq-head{position:static;text-align:center}
+  section[style*="text-align:center"] .faq-item summary,section[style*="text-align: center"] .faq-item summary{justify-content:center;text-align:center}
+  section[style*="text-align:center"] .faq-item .details,section[style*="text-align: center"] .faq-item .details{text-align:center;margin-left:auto;margin-right:auto}
+  footer{padding:32px clamp(20px,5vw,64px);background:#111512;color:rgba(246,247,242,.82);border-top:1px solid rgba(255,255,255,.08)}
+  .footer-inner{max-width:1160px;margin:0 auto;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;font-size:14px}
+  .footer-inner strong{color:#fff;font-weight:800;letter-spacing:.1em;font-size:13px}
+  footer a{display:inline-flex;align-items:center;min-height:40px;color:#fff;font-weight:600;border-bottom:1px solid rgba(255,255,255,.3);transition:border-color 180ms ease}
+  footer a:hover{border-color:#fff}
   ${cascadeRules}
+  ${hasModules ? getModulesPreviewCss(site.accent, ctaTextColor) : ''}
+  ${getBrandingPreviewCss(site, ctaTextColor)}
+  ${baseTransitionCss}
+  ${spotlightCss}
   ${includeMotion ? MOTION_CSS : ''}
-  @media(max-width:620px){nav{display:none}.hero{min-height:410px;padding-bottom:35px}.cards{grid-template-columns:1fr}.section-head{align-items:start}.all{font-size:14px}}
-  </style></head><body data-el="body"${styleAttr(site.styles.body)}>
-  <header data-el="header"${styleAttr(site.styles.header)}><a data-el="brand" class="brand" href="#top"${styleAttr(site.styles.brand)}>${headerBrandInner}</a><nav data-el="header-nav" aria-label="Website"${styleAttr(site.styles['header-nav'])}><a data-el="nav-journeys" href="#journeys"${styleAttr(site.styles['nav-journeys'])}>${escapeHtml(txt('nav-journeys', 'Journeys'))}</a><a data-el="nav-story" href="${site.about ? '#about' : '#contact'}"${styleAttr(site.styles['nav-story'])}>${escapeHtml(txt('nav-story', 'Our story'))}</a><a data-el="nav-contact" href="#contact"${styleAttr(site.styles['nav-contact'])}>${escapeHtml(txt('nav-contact', 'Contact'))}</a></nav><a data-el="header-cta" class="header-cta" href="#journeys"${styleAttr(site.styles['header-cta'])}>${escapeHtml(txt('header-cta', 'Find a trip'))} <span aria-hidden="true">&nbsp;↗</span></a></header>
-  <main data-el="main"${styleAttr(site.styles.main)}>${ordered.map(id => blocks[id]()).join('\n  ')}</main><footer data-el="footer" id="contact"${styleAttr(site.styles.footer)}><strong data-el="footer-brand"${styleAttr(site.styles['footer-brand'])}>${footerBrandInner}</strong><span data-el="footer-tagline"${styleAttr(site.styles['footer-tagline'])}>${escapeHtml(txt('footer-tagline', 'Small groups. Wild places.'))}</span><a data-el="footer-top" href="#top"${styleAttr(site.styles['footer-top'])}>${escapeHtml(txt('footer-top', 'Back to top ↑'))}</a></footer>${includeMotion ? MOTION_SCRIPT : ''}${options?.editMode ? editScript(options.selectedIds ?? (options.selectedId ? [options.selectedId] : [])) : ''}</body></html>`
-}
-
-const namedColors: Array<[RegExp, string]> = [
-  [/\blavender\b|\bpurple\b|\bviolet\b/i, '#dbc5ff'],
-  [/\bblue\b|\bsky\b|\bcyan\b/i, '#7dd3fc'],
-  [/\bnavy\b/i, '#1e293b'],
-  [/\bpink\b|\brose\b/i, '#ffb9d4'],
-  [/\bred\b|\bcrimson\b|\bcoral\b/i, '#f87171'],
-  [/\borange\b|\bpeach\b|\bamber\b/i, '#fdba74'],
-  [/\blime\b/i, original.accent],
-  [/\bdark green\b|\bforest\b|\bpine\b/i, '#162920'],
-  [/\bgreen\b|\bsage\b|\bemerald\b/i, '#86efac'],
-  [/\byellow\b|\bgold\b/i, '#fde047'],
-  [/\bwhite\b/i, '#ffffff'],
-  [/\bcream\b|\bsand\b|\bbeige\b/i, '#f3f3eb'],
-  [/\bblack\b/i, '#09090b'],
-  [/\bcharcoal\b|\bdark grey\b|\bdark gray\b/i, '#1f2937'],
-  [/\bgrey\b|\bgray\b|\bslate\b/i, '#64748b'],
-]
-
-function pickColor(prompt: string): string | null {
-  const hex = prompt.match(/#[\da-f]{6}\b|#[\da-f]{3}\b/i)?.[0]
-  if (hex) return hex
-  return namedColors.find(([pattern]) => pattern.test(prompt))?.[1] ?? null
-}
-
-export function reviseSelectedElement(
-  site: Site,
-  selected: SelectedElement,
-  prompt: string,
-): { changes: Partial<Site>; reply: string; warning?: boolean } {
-  const id = selected.id
-  const nextStyle: ElementStyle = { ...(site.styles[id] ?? {}) }
-  const nextTextOverrides = { ...site.textOverrides }
-  const nextMediaOverrides = { ...site.mediaOverrides }
-  const updates: string[] = []
-  let nextTitle = site.title
-  let nextSubtitle = site.subtitle
-
-  // Media URL replacement
-  const urlMatch = prompt.match(/https?:\/\/\S+/i)?.[0]
-  if (urlMatch && (selected.kind === 'media' || /\b(image|photo|picture|video|src)\b/i.test(prompt))) {
-    const isVideo = /\.(mp4|webm|ogg)(\?|$)/i.test(urlMatch) || /\bvideo\b/i.test(prompt)
-    nextMediaOverrides[id] = { src: urlMatch, kind: isVideo ? 'video' : 'image' }
-    updates.push(`updated ${selected.label} ${isVideo ? 'video' : 'image'}`)
-  }
-
-  // Quoted text change (or bare rewrite for text elements)
-  const quoted = prompt.match(/["“]([^"”]+)["”]/)?.[1]
-  const setTextMatch = prompt.match(/^(?:change|set|update|rename|replace)\s+(?:text|copy|title|headline|label)?\s*(?:to|:)\s*(.+)$/i)?.[1]?.replace(/^["“]|["”]$/g, '').trim()
-  const isStyleOnly = /\b(color|background|bg|fill|size|bigger|smaller|larger|padding|round|rounded|radius|align|center|left|right|column|columns|row|rows|image|photo|video|src)\b/i.test(prompt)
-
-  if ((quoted || setTextMatch) && !urlMatch && selected.kind !== 'media') {
-    const newText = (quoted || setTextMatch || '').trim()
-    if (newText) {
-      if (id === 'hero-title') {
-        nextTitle = newText.slice(0, 140)
-        delete nextTextOverrides[id]
-      } else if (id === 'hero-subtitle') {
-        nextSubtitle = newText.slice(0, 250)
-        delete nextTextOverrides[id]
-      } else {
-        nextTextOverrides[id] = newText.slice(0, 280)
-      }
-      updates.push(`changed text of ${selected.label}`)
-    }
-  } else if (!isStyleOnly && !urlMatch && selected.kind === 'text' && prompt.trim().length > 0 && prompt.trim().length <= 160) {
-    const newText = prompt.trim()
-    if (id === 'hero-title') {
-      nextTitle = newText.slice(0, 140)
-      delete nextTextOverrides[id]
-    } else if (id === 'hero-subtitle') {
-      nextSubtitle = newText.slice(0, 250)
-      delete nextTextOverrides[id]
-    } else {
-      nextTextOverrides[id] = newText
-    }
-    updates.push(`replaced text on ${selected.label}`)
-  }
-
-  // Colors: background vs text
-  const color = pickColor(prompt)
-  if (color) {
-    const wantsBg = /\b(background|bg|fill|surface|card color)\b/i.test(prompt) || selected.kind === 'container' && !/\b(text|font|ink)\b/i.test(prompt)
-    const wantsText = /\b(text|font|ink|letter|heading)\b/i.test(prompt)
-    if (wantsBg && !wantsText) {
-      const autoText = getReadableTextColor(color)
-      nextStyle.backgroundColor = color
-      nextStyle.color = autoText
-      updates.push(`set ${selected.label} background to ${color} with ${autoText} text`)
-    } else if (wantsText) {
-      nextStyle.color = color
-      updates.push(`set ${selected.label} text color to ${color}`)
-    } else {
-      if (selected.id.includes('cta')) {
-        const autoText = getReadableTextColor(color)
-        nextStyle.backgroundColor = color
-        nextStyle.color = autoText
-        updates.push(`set ${selected.label} background to ${color} with ${autoText} text`)
-      } else {
-        nextStyle.color = color
-        updates.push(`set ${selected.label} color to ${color}`)
-      }
-    }
-  }
-
-  // Font size
-  const pxSize = prompt.match(/\b(\d{2,3})px\b/i)?.[1]
-  if (pxSize) {
-    nextStyle.fontSize = `${pxSize}px`
-    updates.push(`set font size to ${pxSize}px`)
-  } else if (/\b(bigger|larger|increase size)\b/i.test(prompt)) {
-    nextStyle.fontSize = selected.tag === 'h1' ? 'clamp(52px,8.6vw,106px)' : selected.tag === 'h2' ? 'clamp(34px,5vw,52px)' : '18px'
-    updates.push(`increased size of ${selected.label}`)
-  } else if (/\b(smaller|tiny|compact text|decrease size)\b/i.test(prompt)) {
-    nextStyle.fontSize = selected.tag === 'h1' ? 'clamp(32px,5.2vw,60px)' : selected.tag === 'h2' ? 'clamp(22px,3vw,30px)' : '12px'
-    updates.push(`reduced size of ${selected.label}`)
-  }
-
-  // Text alignment
-  if (/\b(center|centered)\b/i.test(prompt)) {
-    nextStyle.textAlign = 'center'
-    updates.push(`centered ${selected.label}`)
-  } else if (/\bleft align|align left\b/i.test(prompt)) {
-    nextStyle.textAlign = 'left'
-    updates.push(`left-aligned ${selected.label}`)
-  } else if (/\bright align|align right\b/i.test(prompt)) {
-    nextStyle.textAlign = 'right'
-    updates.push(`right-aligned ${selected.label}`)
-  }
-
-  // Padding & radius
-  if (/\bmore padding|spacious|roomier\b/i.test(prompt)) {
-    nextStyle.padding = selected.kind === 'container' ? '48px 6%' : '14px 22px'
-    updates.push(`increased padding on ${selected.label}`)
-  } else if (/\bless padding|tighter\b/i.test(prompt)) {
-    nextStyle.padding = selected.kind === 'container' ? '18px 4%' : '6px 12px'
-    updates.push(`reduced padding on ${selected.label}`)
-  }
-  if (/\brounded|pill\b/i.test(prompt)) {
-    nextStyle.borderRadius = /\bpill\b/i.test(prompt) ? '999px' : '16px'
-    updates.push(`updated corner radius on ${selected.label}`)
-  }
-
-  // Grid columns / rows for journeys container
-  if (id === 'journeys-grid') {
-    if (/\b(row|rows|stack|stacked|list|1\s*col(?:umn)?s?)\b/i.test(prompt)) {
-      nextStyle.gridColumns = '1'
-      updates.push('switched journeys container to stacked rows')
-    } else if (/\b(2|two)\s*col(?:umn)?s?\b/i.test(prompt)) {
-      nextStyle.gridColumns = '2'
-      updates.push('switched journeys container to 2 columns')
-    } else if (/\b(3|three)\s*col(?:umn)?s?|columns?|grid\b/i.test(prompt)) {
-      nextStyle.gridColumns = '3'
-      updates.push('switched journeys container to 3 columns')
-    }
-  }
-
-  if (!updates.length) {
-    return {
-      changes: {},
-      warning: true,
-      reply: `Only editing <${selected.tag}> (${selected.label}). Try changing its color, background, size, alignment, padding, or typing quoted text like “New text”.`,
-    }
-  }
-
-  return {
-    changes: {
-      title: nextTitle,
-      subtitle: nextSubtitle,
-      textOverrides: nextTextOverrides,
-      styles: { ...site.styles, [id]: nextStyle },
-      mediaOverrides: nextMediaOverrides,
-    },
-    reply: `Updated only <${selected.tag}> (${selected.label}): ${updates.join(', ')}.`,
-  }
-}
-
-export function revisePage(site: Site, prompt: string): { changes: Partial<Site>; reply: string } {
-  const changes: Partial<Site> = {}
-  const updates: string[] = []
-  const picked = /\b(color|accent|theme|palette|button|make it)\b/i.test(prompt) ? pickColor(prompt) : null
-  if (picked) {
-    const normalized = picked.length === 4
-      ? `#${picked[1]}${picked[1]}${picked[2]}${picked[2]}${picked[3]}${picked[3]}`
-      : picked
-    const rgb = normalized.slice(1).match(/../g)!.map(hex => parseInt(hex, 16))
-    const light = rgb.map(value => value / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
-    if (.2126 * light[0] + .7152 * light[1] + .0722 * light[2] >= .42) {
-      changes.accent = normalized
-      if (normalized !== site.accent) updates.push('updated the accent color')
-    } else return { changes: {}, reply: 'That color is too dark for the current design. Try a lighter hex color, or use lavender, blue, pink, peach, lime, or gold.' }
-  }
-  const title = prompt.match(/(?:headline|title)\s*(?:to\s*|:\s*)["“]([^"”]+)["”]/i)?.[1]
-  const subtitle = prompt.match(/(?:subtitle|description)\s*(?:to\s*|:\s*)["“]([^"”]+)["”]/i)?.[1]
-  if (title) { changes.title = title.slice(0, 140); if (changes.title !== site.title) updates.push('rewrote the hero headline') }
-  if (subtitle) { changes.subtitle = subtitle.slice(0, 250); if (changes.subtitle !== site.subtitle) updates.push('updated the hero description') }
-  if (!title && /shorter|concise|refine copy/i.test(prompt)) {
-    changes.title = 'Out into\nthe wild.'
-    changes.subtitle = 'Guided small-group trips to wild places.'
-    if (site.title !== changes.title || site.subtitle !== changes.subtitle) updates.push('tightened the hero copy')
-  }
-  if (/add.*(section|about|story)|about section/i.test(prompt)) {
-    const showAbout = !/remove|delete|hide/i.test(prompt)
-    changes.about = showAbout
-    if (showAbout !== site.about) {
-      changes.sections = showAbout
-        ? (site.sections.includes('about') ? site.sections : [...site.sections, 'about'])
-        : site.sections.filter(id => id !== 'about')
-      updates.push(showAbout ? 'added an About section below the journeys' : 'removed the About section')
-    }
-  }
-  if (/compact|taller hero|larger hero/i.test(prompt)) {
-    changes.compact = /compact/i.test(prompt)
-    if (changes.compact !== site.compact) updates.push('adjusted the hero height')
-  }
-  return {
-    changes: updates.length ? changes : {},
-    reply: updates.length ? `I ${updates.join(' and ')}. You can see the changes in the live preview.` :
-      Object.keys(changes).length ? 'The preview already has those settings.' :
-        'Turn on Edit to click, drag, or scope chat changes to any element — or try: Set headline to “Find your wild.”',
-  }
+  @media(max-width:920px){.faq-layout{grid-template-columns:1fr;gap:28px}.faq-head{position:static}.plans,.quotes{grid-template-columns:1fr 1fr}}
+  @media(max-width:680px){nav{display:none}.hero{min-height:390px}.cards,.plans,.quotes{grid-template-columns:1fr}.section-head{align-items:flex-start}.header-inner{min-height:64px}header{min-height:64px}}
+  </style></head><body data-el="body"${options?.editMode ? ' data-os-editing="true"' : ''}${hasSpotlight ? ' class="os-ab-focus"' : ''}${styleAttr(site.styles.body)}>
+  <header data-el="header"${styleAttr(site.styles.header)}><div class="header-inner"><a data-el="brand" class="brand" ${linkAttrs('brand', `#page-${pages[0].slug}`, pages[0].id)}${styleAttr(site.styles.brand)}>${headerBrandInner}</a><nav data-el="header-nav" aria-label="Website"${styleAttr(site.styles['header-nav'])}>${navLinksHtml}</nav><a data-el="header-cta" class="header-cta" ${linkAttrs('header-cta', '#contact')}${styleAttr(site.styles['header-cta'])}>${escapeHtml(txt('header-cta', 'Find a trip'))} <span aria-hidden="true">&nbsp;↗</span></a></div></header>
+  <main data-el="main"${styleAttr(site.styles.main)}>${mainContentHtml}</main><footer data-el="footer" id="contact"${styleAttr(site.styles.footer)}><div class="footer-inner"><strong data-el="footer-brand"${styleAttr(site.styles['footer-brand'])}>${footerBrandInner}</strong><span data-el="footer-tagline"${styleAttr(site.styles['footer-tagline'])}>${escapeHtml(txt('footer-tagline', 'Small groups. Wild places.'))}</span><a data-el="footer-top" ${linkAttrs('footer-top', '#top')}${styleAttr(site.styles['footer-top'])}>${escapeHtml(txt('footer-top', 'Back to top ↑'))}</a></div></footer>${navScript}${hasModules ? MODULES_PREVIEW_SCRIPT : ''}${scrollRestoreScript}${spotlightScript}${includeMotion ? MOTION_SCRIPT : ''}${options?.exportMultiPage ? '' : pixelWaveScript(site.accent)}${options?.exportMultiPage ? '' : editScript(options?.selectedIds ?? (options?.selectedId ? [options.selectedId] : []), Boolean(options?.editMode))}</body></html>`
 }
 
 export function reorderArray<T>(list: T[], fromIndex: number, toIndex: number, position: 'before' | 'after' = 'before'): T[] {

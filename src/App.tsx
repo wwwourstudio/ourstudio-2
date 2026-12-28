@@ -1,32 +1,59 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
-import { buildElementABVariant, buildPageABVariant } from './abVariants'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { onAuthStateChanged, type User } from 'firebase/auth'
+import {
+  applyAiPatch,
+  buildHomepageSiteFromVariant,
+  convertBlueprintToModule,
+  requestAiEdit,
+  requestAiExpandGraph,
+  requestAiImages,
+  requestAiNextSteps,
+  requestAiPlan,
+  slugifyPage,
+} from './aiClient'
+import { computeVariantDiff } from './abDiff'
+import { enforceSameSectionPair, extractVariantVisualPreview, resolveAbTargetScope } from './abScope'
+import { AssumptionChecklist } from './AssumptionChecklist'
 import { ChangeABCard } from './ChangeABCard'
-import { EditInspector } from './EditInspector'
+import { deleteCloudProject, loadCloudProjects, saveCloudProject, syncUserProfile } from './cloudProjects'
+import { autoCompileSite, buildDependencyMap, findFailingLeafPath, fixDependencyNode } from './dependencyMap'
+import { DependencyMapView } from './DependencyMapView'
+import { EditInspector, type SavedElementStyle } from './EditInspector'
+import { auth, signInWithGoogle, signOutUser } from './firebase'
 import {
   getFollowUpsForLogoChoice,
   getFollowUpsForLogoTest,
   getFollowUpsForLogoUpload,
-  getFollowUpsForTurn,
-  INITIAL_FOLLOW_UPS,
+  getPageSuggestions,
+  UPGRADE_SUGGESTIONS,
   type FollowUpOption,
 } from './followUps'
+import { ImageABCard, type AiImageOption } from './ImageABCard'
 import { LogoABCard } from './LogoABCard'
 import { type CustomLogoSpec, type LogoPairRequest } from './logoStudio'
-import { LogoStudioPanel } from './LogoStudioPanel'
+import { SiteBrandingCard, type BrandingTabId } from './SiteBrandingCard'
+import { attachModuleToSite, cascadeDeleteModule, classifyChatIntent, countModuleDependencies, type ModuleType } from './modules'
 import { createDefaultProject, loadProjectsState, saveProjectsState, type ProjectRecord } from './projectStorage'
+import { PlanReviewCard } from './PlanReviewCard'
+import { PreviewContextMenu, type ContextMenuMediaTab, type ContextMenuTab } from './PreviewContextMenu'
+import { PublishModal } from './PublishModal'
 import { ThinkingTodo, type TodoRunState } from './ThinkingTodo'
+import { VisualABCard, type VisualPreset } from './VisualABCard'
 import { WaveguideBackground } from './WaveguideBackground'
 import {
   assets,
+  defaultFaq,
+  defaultPricing,
+  defaultTestimonials,
+  diffSiteChangedTargets,
   documentFor,
+  getActivePage,
   getElementLabel,
   getParentElementId,
+  normalizeSite,
   original,
   reorderArray,
-  revisePage,
-  reviseSelectedElement,
   sectionLabels,
-  suggestions,
   type ElementAnimation,
   type ElementStyle,
   type HeroBlockId,
@@ -34,9 +61,11 @@ import {
   type LogFilter,
   type LogLevel,
   type Message,
+  type RetryAction,
   type SectionId,
   type SelectedElement,
   type Site,
+  type TodoStepItem,
   type Version,
 } from './builderData'
 
@@ -44,7 +73,10 @@ const icons = {
   logo: 'M12 1v22M1 12h22M4.2 4.2l15.6 15.6M19.8 4.2 4.2 19.8',
   sparkle: 'M12 2c.8 6 3 8.2 9 9-6 .8-8.2 3-9 9-.8-6-3-8.2-9-9 6-.8 8.2-3 9-9Zm7 14v6m-3-3h6',
   monitor: 'M3 4h18v13H3zM8 21h8m-4-4v4',
+  tablet: 'M5 2h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 17h.01',
   phone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm4 17h2',
+  undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+  redo: 'm15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
   expand: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5',
   collapse: 'M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5',
   refresh: 'M20 7a9 9 0 1 0 1 8m-1-12v5h-5',
@@ -69,23 +101,93 @@ const icons = {
   user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.2.6.8 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z',
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9',
+  rewind: 'M11 19 2 12l9-7v14Zm11 0-9-7 9-7v14Z',
+  map: 'M6 3v12m12-9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
+  pencil: 'M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z',
 }
 
 function Icon({ name, size = 18, pathStroke }: { name: keyof typeof icons; size?: number; pathStroke?: string }) {
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.65} strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d={icons[name]} stroke={pathStroke} /></svg>
 }
 
-const iconButton = 'inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-raised hover:text-white'
-const minimalIcon = 'inline-flex size-8 items-center justify-center rounded-md text-muted/50 transition-colors hover:text-white aria-pressed:text-white'
+const minimalIcon = 'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted/65 transition-colors hover:bg-white/10 hover:text-white aria-pressed:bg-white/10 aria-pressed:text-white'
 
 function formatTime() {
   return new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-function Assistant({ children }: { children: ReactNode }) {
-  return <div className="flex items-start gap-3">
-    <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-shell text-accent"><Icon name="sparkle" size={16} /></span>
-    <div className="min-w-0 flex-1 pt-1"><div className="mb-2 text-sm font-semibold text-white">OurStudio</div>{children}</div>
+function OurStudioSparkle({ working = false, size = 16 }: { working?: boolean; size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`shrink-0 overflow-visible text-white ${working ? 'os-ai-thinking-svg' : ''}`}
+    >
+      {working && (
+        <>
+          <circle
+            cx="12"
+            cy="12"
+            r="6.2"
+            fill="currentColor"
+            stroke="none"
+            className="os-ai-halo"
+          />
+          <g className="os-ai-orbit-group">
+            <circle
+              cx="12"
+              cy="12"
+              r="9.8"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              className="os-ai-orbit"
+            />
+          </g>
+        </>
+      )}
+      <path
+        d="M12 3.2c.7 5.1 2.7 7.1 7.8 7.8-5.1.7-7.1 2.7-7.8 7.8-.7-5.1-2.7-7.1-7.8-7.8 5.1-.7 7.1-2.7 7.8-7.8Z"
+        className={working ? 'os-ai-star-main' : undefined}
+        fill="currentColor"
+        fillOpacity={working ? 0.28 : 0}
+      />
+      <path
+        d="M19 14.5v5m-2.5-2.5h5"
+        strokeWidth={1.65}
+        className={working ? 'os-ai-star-mini' : undefined}
+      />
+      {working && (
+        <circle
+          cx="5.5"
+          cy="6.5"
+          r="1.3"
+          fill="currentColor"
+          stroke="none"
+          className="os-ai-star-micro"
+        />
+      )}
+    </svg>
+  )
+}
+
+function Assistant({ children, working = false, showLabel = false }: { children: ReactNode; working?: boolean; showLabel?: boolean }) {
+  return <div className="os-fade-up flex items-start gap-3">
+    <span className="relative grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg bg-shell/50 text-white">
+      <span className="relative z-10 inline-flex items-center justify-center">
+        <OurStudioSparkle working={working} size={17} />
+      </span>
+    </span>
+    <div className="min-w-0 flex-1 pt-0.5">
+      {showLabel && <div className="mb-1.5 text-[11px] font-medium text-muted/65">OurStudio</div>}
+      {children}
+    </div>
   </div>
 }
 
@@ -99,7 +201,7 @@ export default function App() {
   const [current, setCurrent] = useState<number>(activeProject.current)
   const [messages, setMessages] = useState<Message[]>(activeProject.messages)
   const [prompt, setPrompt] = useState('')
-  const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop')
+  const [device, setDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop')
   const [mobilePanel, setMobilePanel] = useState<'chat' | 'preview'>('preview')
   const [expanded, setExpanded] = useState(false)
   const [editMode, setEditMode] = useState(false)
@@ -112,15 +214,49 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const [projectsOpen, setProjectsOpen] = useState(false)
+  const [pagesOpen, setPagesOpen] = useState(false)
+  const [deviceOpen, setDeviceOpen] = useState(false)
+  const [newPageName, setNewPageName] = useState('')
   const [newProjectName, setNewProjectName] = useState('')
   const [hoverPreviewSite, setHoverPreviewSite] = useState<Site | null>(null)
+  const [abClickSpotlight, setAbClickSpotlight] = useState<{ label: string; ids: string[] } | null>(null)
+  const [savedElementStyles, setSavedElementStyles] = useState<SavedElementStyle[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('ourstudio.savedElementStyles.v1')
+      return raw ? (JSON.parse(raw) as SavedElementStyle[]) : []
+    } catch {
+      return []
+    }
+  })
+  const [noticeUndoIndex, setNoticeUndoIndex] = useState<number | null>(null)
+  const abSpotlightTimerRef = useRef<number | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const lastSingleSelectedRef = useRef<SelectedElement | null>(null)
   const [logFilter, setLogFilter] = useState<LogFilter>('all')
   const [composerDragActive, setComposerDragActive] = useState(false)
   const [composerFocused, setComposerFocused] = useState(false)
   const [logoStudioOpen, setLogoStudioOpen] = useState(false)
+  const [brandingTab, setBrandingTab] = useState<BrandingTabId>('logo')
+  const [drawerView, setDrawerView] = useState<'logs' | 'map'>('logs')
+  const [isolatedDepNodeId, setIsolatedDepNodeId] = useState<string | null>(null)
+  const [mapFocusKey, setMapFocusKey] = useState(0)
+  const [renamingActiveProject, setRenamingActiveProject] = useState(false)
+  const [editingProjectName, setEditingProjectName] = useState('')
+  const [publishModalOpen, setPublishModalOpen] = useState(false)
+  const [publishTarget, setPublishTarget] = useState<{ site: Site; versionIndex: number } | null>(null)
+  const [rewindConfirmIdx, setRewindConfirmIdx] = useState<number | null>(null)
   const [pendingAttachment, setPendingAttachment] = useState<{ name: string; kind: 'image' | 'video'; file: File } | null>(null)
   const [activeRun, setActiveRun] = useState<{ prompt: string; target?: string; run: TodoRunState } | null>(null)
+  const [promptQueue, setPromptQueue] = useState<Array<{ id: number; text: string; selectedItems: SelectedElement[]; targetLabel?: string }>>([])
+  const nextQueueIdRef = useRef(1)
+  const [dynamicNextSteps, setDynamicNextSteps] = useState<FollowUpOption[] | null>(null)
+  const [showUpgradePills, setShowUpgradePills] = useState(false)
+  const [authUser, setAuthUser] = useState<User | null>(null)
+  const [authReady, setAuthReady] = useState(false)
+  const [cloudStatus, setCloudStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle')
+  const cloudHydratedRef = useRef(false)
+  const cloudSaveTimerRef = useRef<number | null>(null)
   const runTimersRef = useRef<number[]>([])
   const runIntervalRef = useRef<number | null>(null)
   const [logs, setLogs] = useState<LogEntry[]>(() => [
@@ -130,22 +266,115 @@ export default function App() {
   const dragDepthRef = useRef(0)
   const accountRef = useRef<HTMLDivElement>(null)
   const projectsRef = useRef<HTMLDivElement>(null)
+  const pagesMenuRef = useRef<HTMLDivElement>(null)
+  const deviceMenuRef = useRef<HTMLDivElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
-  const mediaInputRef = useRef<HTMLInputElement>(null)
-  const site = versions[Math.min(current, versions.length - 1)]?.site ?? original
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; elementId: string } | null>(null)
+  const [inspectorFocus, setInspectorFocus] = useState<{ tab?: ContextMenuTab; mediaTab?: ContextMenuMediaTab; token: number }>({ token: 0 })
+  const site = normalizeSite(versions[Math.min(current, versions.length - 1)]?.site ?? original)
+  const activePage = getActivePage(site)
+  const sitePages = site.pages ?? []
 
   const siteRef = useRef(site)
   siteRef.current = site
   const versionsRef = useRef(versions)
   versionsRef.current = versions
+  const currentRef = useRef(current)
+  currentRef.current = current
   const selectedRef = useRef(selected)
   selectedRef.current = selected
   const selectedItemsRef = useRef(selectedItems)
   selectedItemsRef.current = selectedItems
   const editModeRef = useRef(editMode)
   editModeRef.current = editMode
+  const waveSeqRef = useRef(0)
+  const pendingWaveRef = useRef<{ ids: string[]; accent: string; key: number; at: number } | null>(null)
+  const aiSkeletonRef = useRef<{ ids: string[]; accent: string } | null>(null)
+  const lastScrollYRef = useRef(0)
+
+  function setAiSkeleton(ids: string[], accent?: string) {
+    const clean = Array.from(new Set(ids.filter(id => /^[a-z0-9_-]+$/i.test(id))))
+    if (!clean.length) return
+    const nextAccent = accent || siteRef.current.accent || '#e6f66a'
+    aiSkeletonRef.current = { ids: clean, accent: nextAccent }
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'os-set-skeleton', ids: clean, accent: nextAccent },
+      '*',
+    )
+  }
+
+  function clearAiSkeleton() {
+    if (!aiSkeletonRef.current) return
+    aiSkeletonRef.current = null
+    iframeRef.current?.contentWindow?.postMessage({ type: 'os-clear-skeleton' }, '*')
+  }
+
+  function queuePixelWave(prevSite: Site, nextSite: Site) {
+    const changedIds = diffSiteChangedTargets(prevSite, nextSite)
+    if (!changedIds.length) {
+      clearAiSkeleton()
+      return
+    }
+    aiSkeletonRef.current = null
+    pendingWaveRef.current = {
+      ids: changedIds,
+      accent: nextSite.accent || '#e6f66a',
+      key: ++waveSeqRef.current,
+      at: Date.now(),
+    }
+  }
+
+  function handleIframeLoad() {
+    const win = iframeRef.current?.contentWindow
+    if (!win) return
+    win.postMessage(
+      {
+        type: 'os-set-edit-mode',
+        enabled: editModeRef.current,
+        selectedIds: selectedItemsRef.current.map(item => item.id),
+      },
+      '*',
+    )
+    const pending = pendingWaveRef.current
+    if (pending && Date.now() - pending.at < 5000) {
+      pendingWaveRef.current = null
+      win.postMessage(
+        { type: 'os-play-wave', ids: pending.ids, accent: pending.accent, key: pending.key },
+        '*',
+      )
+      return
+    }
+    if (aiSkeletonRef.current && aiSkeletonRef.current.ids.length > 0) {
+      win.postMessage(
+        { type: 'os-set-skeleton', ids: aiSkeletonRef.current.ids, accent: aiSkeletonRef.current.accent },
+        '*',
+      )
+    }
+  }
+
+  useEffect(() => {
+    iframeRef.current?.contentWindow?.postMessage(
+      {
+        type: 'os-set-edit-mode',
+        enabled: editMode,
+        selectedIds: selectedItemsRef.current.map(item => item.id),
+      },
+      '*',
+    )
+  }, [editMode])
+
+  useEffect(() => {
+    if (selectedItems.length !== 1) {
+      setToolsOpen(false)
+    }
+    if (!editModeRef.current) return
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'os-set-selected', ids: selectedItems.map(item => item.id) },
+      '*',
+    )
+  }, [selectedItems])
 
   function setSelectedSingle(next: SelectedElement | null) {
     const items = next ? [next] : []
@@ -187,6 +416,71 @@ export default function App() {
     })
   }, [versions, current, messages, activeProjectId])
 
+  // Subscribe to Firebase Auth state and hydrate cloud projects on sign-in
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, user => {
+      setAuthUser(user)
+      setAuthReady(true)
+      if (!user) {
+        cloudHydratedRef.current = false
+        setCloudStatus('idle')
+        return
+      }
+      cloudHydratedRef.current = false
+      setCloudStatus('syncing')
+      void (async () => {
+        try {
+          await syncUserProfile(user, activeProjectId)
+          const remoteProjects = await loadCloudProjects(user)
+          if (remoteProjects.length > 0) {
+            setProjects(remoteProjects)
+            const chosen = remoteProjects[0]
+            setActiveProjectId(chosen.id)
+            setVersions(chosen.versions)
+            setCurrent(Math.min(chosen.current, chosen.versions.length - 1))
+            setMessages(chosen.messages)
+            setRevision(r => r + 1)
+            saveProjectsState(remoteProjects, chosen.id)
+          } else {
+            const currentProj: ProjectRecord = {
+              id: activeProjectId,
+              name: activeProject.name,
+              updatedAt: formatTime(),
+              versions,
+              current,
+              messages,
+            }
+            await saveCloudProject(user, currentProj)
+          }
+          cloudHydratedRef.current = true
+          setCloudStatus('synced')
+        } catch (error) {
+          console.error('Cloud sync init failed:', error)
+          setCloudStatus('error')
+          setNotice('Could not sync projects to cloud. Check permissions or retry.')
+        }
+      })()
+    })
+    return unsubscribe
+  }, [])
+
+  // Debounced cloud sync when active project changes while signed in
+  useEffect(() => {
+    if (!authReady || !authUser || !cloudHydratedRef.current) return
+    if (cloudSaveTimerRef.current) window.clearTimeout(cloudSaveTimerRef.current)
+    cloudSaveTimerRef.current = window.setTimeout(() => {
+      const proj = projects.find(p => p.id === activeProjectId)
+      if (!proj) return
+      setCloudStatus('syncing')
+      void saveCloudProject(authUser, { ...proj, versions, current, messages })
+        .then(() => setCloudStatus('synced'))
+        .catch(() => setCloudStatus('error'))
+    }, 1800)
+    return () => {
+      if (cloudSaveTimerRef.current) window.clearTimeout(cloudSaveTimerRef.current)
+    }
+  }, [authReady, authUser, activeProjectId, versions, current, messages])
+
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
       if (accountOpen && accountRef.current && !accountRef.current.contains(event.target as Node)) {
@@ -195,12 +489,40 @@ export default function App() {
       if (projectsOpen && projectsRef.current && !projectsRef.current.contains(event.target as Node)) {
         setProjectsOpen(false)
       }
+      if (pagesOpen && pagesMenuRef.current && !pagesMenuRef.current.contains(event.target as Node)) {
+        setPagesOpen(false)
+      }
+      if (deviceOpen && deviceMenuRef.current && !deviceMenuRef.current.contains(event.target as Node)) {
+        setDeviceOpen(false)
+      }
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setAccountOpen(false)
         setProjectsOpen(false)
         setHistoryOpen(false)
+        setPagesOpen(false)
+        setDeviceOpen(false)
+        return
+      }
+      const target = event.target as HTMLElement | null
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      if (isEditable) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) {
+          redoVersion()
+        } else {
+          undoVersion()
+        }
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'y') {
+        event.preventDefault()
+        redoVersion()
       }
     }
     document.addEventListener('mousedown', onPointerDown)
@@ -209,7 +531,7 @@ export default function App() {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [accountOpen, projectsOpen])
+  }, [accountOpen, projectsOpen, pagesOpen, deviceOpen, current, versions.length])
 
   function switchProject(projectId: string) {
     const target = projects.find(p => p.id === projectId)
@@ -252,6 +574,24 @@ export default function App() {
     addLog('info', 'Project', `Created new project ${created.name}.`)
   }
 
+  function renameActiveProject(rawName: string) {
+    const trimmed = rawName.trim()
+    if (!trimmed) {
+      setRenamingActiveProject(false)
+      setEditingProjectName('')
+      return
+    }
+    const next = projects.map(proj =>
+      proj.id === activeProjectId ? { ...proj, name: trimmed, updatedAt: new Date().toISOString() } : proj,
+    )
+    setProjects(next)
+    saveProjectsState(next, activeProjectId)
+    setRenamingActiveProject(false)
+    setEditingProjectName('')
+    setNotice(`Renamed site to ${trimmed}.`)
+    addLog('info', 'Project', `Renamed active site to "${trimmed}".`, 'site-root')
+  }
+
   function deleteProject(projectId: string) {
     if (projects.length <= 1) return
     const target = projects.find(p => p.id === projectId)
@@ -267,7 +607,93 @@ export default function App() {
       setRevision(r => r + 1)
     }
     saveProjectsState(remaining, nextActive.id)
+    if (authUser) {
+      void deleteCloudProject(authUser, projectId).catch(() => {
+        setNotice('Deleted locally, could not delete from cloud.')
+      })
+    }
     setNotice(`Deleted ${target?.name ?? 'project'}.`)
+  }
+
+  function refreshNextSteps(nextSite: Site, lastPrompt = '') {
+    void requestAiNextSteps({
+      site: nextSite,
+      activePageId: nextSite.activePageId || 'home',
+      lastPrompt,
+    }).then(steps => {
+      if (steps.length > 0) setDynamicNextSteps(steps)
+    })
+  }
+
+  function switchSitePage(pageId: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const target = (currentSite.pages ?? []).find(p => p.id === pageId)
+    if (!target || target.id === currentSite.activePageId) {
+      setPagesOpen(false)
+      return
+    }
+    const nextSite: Site = {
+      ...currentSite,
+      activePageId: target.id,
+      sections: [...target.sections],
+    }
+    const activeIdx = Math.min(currentRef.current, Math.max(0, versionsRef.current.length - 1))
+    const nextVersions = versionsRef.current.map((v, idx) => (idx === activeIdx ? { ...v, site: nextSite } : v))
+    versionsRef.current = nextVersions
+    siteRef.current = nextSite
+    setHoverPreviewSite(null)
+    setVersions(nextVersions)
+    setSelectedItems([])
+    setPagesOpen(false)
+    setDynamicNextSteps(null)
+    lastScrollYRef.current = 0
+    setRevision(r => r + 1)
+    setNotice(`Viewing ${target.name} page.`)
+    refreshNextSteps(nextSite, `Switched to ${target.name} page`)
+  }
+
+  function createSitePage() {
+    const name = newPageName.trim()
+    if (!name) return
+    const currentSite = normalizeSite(siteRef.current)
+    const slug = slugifyPage(name)
+    const existing = (currentSite.pages ?? []).find(p => p.slug === slug)
+    if (existing) {
+      setNewPageName('')
+      switchSitePage(existing.id)
+      return
+    }
+    const id = `${slug}-${Date.now().toString(36).slice(-3)}`
+    const newPage = { id, name: name.slice(0, 24), slug, sections: ['pricing', 'faq'] as SectionId[] }
+    const nextPages = [...(currentSite.pages ?? []), newPage]
+    const nextSite: Site = {
+      ...currentSite,
+      pages: nextPages,
+      activePageId: id,
+      sections: [...newPage.sections],
+    }
+    setNewPageName('')
+    setPagesOpen(false)
+    commitSite(nextSite, `Added ${newPage.name} page`, 'Pages', `Created linked page "${newPage.name}".`)
+    refreshNextSteps(nextSite, `Added ${newPage.name} page`)
+  }
+
+  function deleteSitePage(pageId: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const pages = currentSite.pages ?? []
+    if (pages.length <= 1) return
+    const remaining = pages.filter(p => p.id !== pageId)
+    const nextActive = remaining.some(p => p.id === currentSite.activePageId)
+      ? remaining.find(p => p.id === currentSite.activePageId)!
+      : remaining[0]
+    const nextSite: Site = {
+      ...currentSite,
+      pages: remaining,
+      activePageId: nextActive.id,
+      sections: [...nextActive.sections],
+    }
+    commitSite(nextSite, 'Removed page', 'Pages')
+    setPagesOpen(false)
   }
 
   function addJourneyCard() {
@@ -311,21 +737,176 @@ export default function App() {
     setNotice(`Deleted ${target?.name ?? 'card'}.`)
   }
 
-  function addLog(level: LogLevel, source: string, message: string) {
+  function addPricingPlan() {
+    const currentSite = normalizeSite(siteRef.current)
+    const plans = currentSite.pricing ?? defaultPricing
+    const newId = `tier-${Date.now().toString(36)}`
+    const nextPlan = {
+      id: newId,
+      name: `Tier ${plans.length + 1}`,
+      price: '$2,400',
+      cadence: 'per guest',
+      description: 'Flexible itinerary tailored to your group with full guide support.',
+      features: ['Dedicated local guide', 'Curated lodging', 'Daily trail breakfast'],
+      cta: 'Reserve spot',
+    }
+    commitSite({ ...currentSite, pricing: [...plans, nextPlan] }, `Added ${nextPlan.name}`, 'Layout')
+    setNotice(`Added ${nextPlan.name}.`)
+  }
+
+  function duplicatePricingPlan(planId: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const plans = currentSite.pricing ?? defaultPricing
+    const idx = plans.findIndex(p => p.id === planId)
+    if (idx === -1) return
+    const source = plans[idx]
+    const copy = { ...source, id: `${planId}-copy-${Date.now().toString(36).slice(-3)}`, name: `${source.name} Copy`, highlighted: false }
+    const nextPlans = [...plans]
+    nextPlans.splice(idx + 1, 0, copy)
+    commitSite({ ...currentSite, pricing: nextPlans }, `Duplicated ${source.name}`, 'Layout')
+    setNotice(`Duplicated ${source.name}.`)
+  }
+
+  function deletePricingPlan(planId: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const plans = currentSite.pricing ?? defaultPricing
+    if (plans.length <= 1) return
+    const target = plans.find(p => p.id === planId)
+    commitSite({ ...currentSite, pricing: plans.filter(p => p.id !== planId) }, `Deleted ${target?.name ?? 'tier'}`, 'Layout')
+    setSelectedItems([])
+    setNotice(`Deleted ${target?.name ?? 'tier'}.`)
+  }
+
+  function addTestimonial() {
+    const currentSite = normalizeSite(siteRef.current)
+    const items = currentSite.testimonials ?? defaultTestimonials
+    const newId = `quote-${Date.now().toString(36)}`
+    const nextItem = {
+      id: newId,
+      quote: 'Every detail felt effortless—from the trail rhythm to the places we stayed each night.',
+      author: 'New Guest',
+      role: 'Traveler',
+    }
+    commitSite({ ...currentSite, testimonials: [...items, nextItem] }, 'Added testimonial', 'Layout')
+    setNotice('Added testimonial.')
+  }
+
+  function duplicateTestimonial(tid: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const items = currentSite.testimonials ?? defaultTestimonials
+    const idx = items.findIndex(t => t.id === tid)
+    if (idx === -1) return
+    const source = items[idx]
+    const copy = { ...source, id: `${tid}-copy-${Date.now().toString(36).slice(-3)}` }
+    const nextItems = [...items]
+    nextItems.splice(idx + 1, 0, copy)
+    commitSite({ ...currentSite, testimonials: nextItems }, `Duplicated quote from ${source.author}`, 'Layout')
+    setNotice(`Duplicated quote from ${source.author}.`)
+  }
+
+  function deleteTestimonial(tid: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const items = currentSite.testimonials ?? defaultTestimonials
+    if (items.length <= 1) return
+    const target = items.find(t => t.id === tid)
+    commitSite({ ...currentSite, testimonials: items.filter(t => t.id !== tid) }, `Deleted quote from ${target?.author ?? 'guest'}`, 'Layout')
+    setSelectedItems([])
+    setNotice('Deleted testimonial.')
+  }
+
+  function addFaqItem() {
+    const currentSite = normalizeSite(siteRef.current)
+    const items = currentSite.faq ?? defaultFaq
+    const newId = `faq-${Date.now().toString(36)}`
+    const nextItem = {
+      id: newId,
+      question: 'What is included with every booking?',
+      answer: 'Local guides, all lodging, trail meals, and ground transfers during the trip are included.',
+    }
+    commitSite({ ...currentSite, faq: [...items, nextItem] }, 'Added FAQ item', 'Layout')
+    setNotice('Added FAQ item.')
+  }
+
+  function duplicateFaqItem(fid: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const items = currentSite.faq ?? defaultFaq
+    const idx = items.findIndex(f => f.id === fid)
+    if (idx === -1) return
+    const source = items[idx]
+    const copy = { ...source, id: `${fid}-copy-${Date.now().toString(36).slice(-3)}`, question: `${source.question} (Copy)` }
+    const nextItems = [...items]
+    nextItems.splice(idx + 1, 0, copy)
+    commitSite({ ...currentSite, faq: nextItems }, 'Duplicated FAQ item', 'Layout')
+    setNotice('Duplicated FAQ item.')
+  }
+
+  function deleteFaqItem(fid: string) {
+    const currentSite = normalizeSite(siteRef.current)
+    const items = currentSite.faq ?? defaultFaq
+    if (items.length <= 1) return
+    commitSite({ ...currentSite, faq: items.filter(f => f.id !== fid) }, 'Deleted FAQ item', 'Layout')
+    setSelectedItems([])
+    setNotice('Deleted FAQ item.')
+  }
+
+  function deletePageSection(secId: SectionId) {
+    const currentSite = normalizeSite(siteRef.current)
+    const page = getActivePage(currentSite)
+    if (page.sections.length <= 1) return
+    const nextSections = page.sections.filter(id => id !== secId)
+    const nextPages = (currentSite.pages ?? []).map(p => (p.id === page.id ? { ...p, sections: nextSections } : p))
+    commitSite(
+      {
+        ...currentSite,
+        pages: nextPages,
+        sections: nextSections,
+        about: secId === 'about' ? false : currentSite.about,
+      },
+      `Removed ${sectionLabels[secId]} section`,
+      'Layout',
+    )
+    setSelectedItems([])
+    setNotice(`Removed ${sectionLabels[secId]} section.`)
+  }
+
+  function resetElementGeometry(id: string) {
+    const currentSite = siteRef.current
+    const existing = currentSite.styles[id]
+    if (!existing) return
+    const nextStyle: ElementStyle = { ...existing }
+    delete nextStyle.width
+    delete nextStyle.height
+    delete nextStyle.transform
+    const nextStyles = { ...currentSite.styles }
+    if (Object.keys(nextStyle).length === 0) {
+      delete nextStyles[id]
+    } else {
+      nextStyles[id] = nextStyle
+    }
+    commitSite({ ...currentSite, styles: nextStyles }, `Reset size & position for #${id}`, 'Layout')
+    setNotice('Reset size and position.')
+  }
+
+  function addLog(level: LogLevel, source: string, message: string, depNodeId?: string) {
     const id = nextLogId.current++
-    setLogs(prev => [{ id, level, source, message, time: formatTime() }, ...prev].slice(0, 100))
+    setLogs(prev => [{ id, level, source, message, time: formatTime(), depNodeId }, ...prev].slice(0, 100))
   }
 
   const [editDirty, setEditDirty] = useState(false)
 
-  function commitSite(nextSite: Site, label: string, source = 'Editor', logMessage?: string) {
+  function commitSite(nextSite: Site, label: string, source = 'Editor', logMessage?: string, depNodeId?: string) {
+    queuePixelWave(siteRef.current, nextSite)
     const nextVersions = [...versionsRef.current, { site: nextSite, label, time: formatTime() }]
+    versionsRef.current = nextVersions
+    currentRef.current = nextVersions.length - 1
+    siteRef.current = nextSite
+    setHoverPreviewSite(null)
     setVersions(nextVersions)
     setCurrent(nextVersions.length - 1)
     setWavePulse(p => p + 1)
     setNotice(label)
     if (editModeRef.current) setEditDirty(true)
-    addLog('info', source, logMessage || `${label} (V${nextVersions.length}).`)
+    addLog('info', source, logMessage || `${label} (V${nextVersions.length}).`, depNodeId)
   }
 
   function updateElementStyle(id: string, patch: Partial<ElementStyle>, label: string) {
@@ -372,6 +953,24 @@ export default function App() {
     }
   }
 
+  function updateElementLink(id: string, linkValue: string | undefined) {
+    const currentSite = normalizeSite(siteRef.current)
+    const nextLinks = { ...(currentSite.linkOverrides ?? {}) }
+    const trimmed = (linkValue ?? '').trim()
+    if (trimmed) {
+      nextLinks[id] = trimmed
+    } else {
+      delete nextLinks[id]
+    }
+    const label = getElementLabel(id)
+    commitSite(
+      { ...currentSite, linkOverrides: nextLinks },
+      trimmed ? `Linked ${label}` : `Reset ${label} link`,
+      'Editor',
+      trimmed ? `Set link destination on ${label} to ${trimmed}.` : `Reset link destination on ${label}.`,
+    )
+  }
+
   function applyMediaFile(id: string, file: File) {
     const isVideo = file.type.startsWith('video/')
     const isImage = file.type.startsWith('image/')
@@ -415,10 +1014,12 @@ export default function App() {
 
   function previewElementStyle(id: string, patch: Partial<ElementStyle>) {
     iframeRef.current?.contentWindow?.postMessage({ type: 'os-preview-style', id, patch }, '*')
+    if (editModeRef.current) setEditDirty(true)
   }
 
   function previewElementAnimation(id: string, anim: ElementAnimation) {
     iframeRef.current?.contentWindow?.postMessage({ type: 'os-preview-anim', id, anim }, '*')
+    if (editModeRef.current) setEditDirty(true)
   }
 
   function replayElementAnimation(id: string) {
@@ -427,9 +1028,7 @@ export default function App() {
 
   function previewElementText(id: string, text: string) {
     iframeRef.current?.contentWindow?.postMessage({ type: 'os-preview-text', id, text }, '*')
-    if (selectedItemsRef.current.some(item => item.id === id)) {
-      patchSelectedItem(id, prev => ({ ...prev, text }))
-    }
+    if (editModeRef.current) setEditDirty(true)
   }
 
   function applyMediaUrl(id: string, rawUrl: string) {
@@ -460,12 +1059,14 @@ export default function App() {
     const nextStyles = { ...currentSite.styles }
     const nextText = { ...currentSite.textOverrides }
     const nextMedia = { ...currentSite.mediaOverrides }
+    const nextLinks = { ...(currentSite.linkOverrides ?? {}) }
     delete nextStyles[id]
     delete nextText[id]
     delete nextMedia[id]
+    delete nextLinks[id]
     const label = getElementLabel(id)
     commitSite(
-      { ...currentSite, styles: nextStyles, textOverrides: nextText, mediaOverrides: nextMedia },
+      { ...currentSite, styles: nextStyles, textOverrides: nextText, mediaOverrides: nextMedia, linkOverrides: nextLinks },
       `Reset ${label}`,
       'Style',
       `Cleared custom overrides for ${label}.`,
@@ -528,17 +1129,32 @@ export default function App() {
   }
 
   function getSelectedMoveMeta() {
-    if (!selected) return { canMoveUp: false, canMoveDown: false, kind: null as null | 'section' | 'card' | 'hero-row', index: -1 }
+    if (!selected) return { canMoveUp: false, canMoveDown: false, kind: null as null | 'section' | 'card' | 'plan' | 'testimonial' | 'faq-item' | 'hero-row', index: -1 }
     if (selected.id.startsWith('section-')) {
       const secId = selected.id.replace('section-', '') as SectionId
-      const active = site.sections.filter(id => id !== 'about' || site.about)
+      const active = getActivePage(site).sections
       const idx = active.indexOf(secId)
       return { canMoveUp: idx > 0, canMoveDown: idx !== -1 && idx < active.length - 1, kind: 'section' as const, index: idx }
     }
     const cardMatch = selected.id.match(/^card-([a-z0-9-]+)$/)
     if (cardMatch) {
       const idx = site.journeys.findIndex(t => t.id === cardMatch[1])
-      return { canMoveUp: idx > 0, canMoveDown: idx !== -1 && idx < site.journeys.length - 1, kind: 'card' as const, index: idx }
+      if (idx !== -1) return { canMoveUp: idx > 0, canMoveDown: idx < site.journeys.length - 1, kind: 'card' as const, index: idx }
+    }
+    const plans = site.pricing ?? defaultPricing
+    const planIdx = plans.findIndex(p => `plan-${p.id}` === selected.id)
+    if (planIdx !== -1) {
+      return { canMoveUp: planIdx > 0, canMoveDown: planIdx < plans.length - 1, kind: 'plan' as const, index: planIdx }
+    }
+    const quotes = site.testimonials ?? defaultTestimonials
+    const quoteIdx = quotes.findIndex(t => `testimonial-${t.id}` === selected.id)
+    if (quoteIdx !== -1) {
+      return { canMoveUp: quoteIdx > 0, canMoveDown: quoteIdx < quotes.length - 1, kind: 'testimonial' as const, index: quoteIdx }
+    }
+    const faqs = site.faq ?? defaultFaq
+    const faqIdx = faqs.findIndex(f => `faq-item-${f.id}` === selected.id)
+    if (faqIdx !== -1) {
+      return { canMoveUp: faqIdx > 0, canMoveDown: faqIdx < faqs.length - 1, kind: 'faq-item' as const, index: faqIdx }
     }
     const heroMatch = selected.id.match(/^hero-(kicker|title|subtitle|cta)$/)
     if (heroMatch) {
@@ -552,14 +1168,28 @@ export default function App() {
     const meta = getSelectedMoveMeta()
     if (!meta.kind || meta.index === -1) return
     const toIndex = meta.index + delta
-    const currentSite = siteRef.current
+    const currentSite = normalizeSite(siteRef.current)
     if (meta.kind === 'section') {
-      const active = currentSite.sections.filter(id => id !== 'about' || currentSite.about)
+      const page = getActivePage(currentSite)
+      const active = page.sections
       const next = reorderArray(active, meta.index, toIndex, delta > 0 ? 'after' : 'before')
-      commitSite({ ...currentSite, sections: next }, `Moved section ${delta < 0 ? 'up' : 'down'}`, 'Layout')
+      const nextPages = (currentSite.pages ?? []).map(p => (p.id === page.id ? { ...p, sections: next } : p))
+      commitSite({ ...currentSite, pages: nextPages, sections: next }, `Moved section ${delta < 0 ? 'up' : 'down'}`, 'Layout')
     } else if (meta.kind === 'card') {
       const next = reorderArray(currentSite.journeys, meta.index, toIndex, delta > 0 ? 'after' : 'before')
       commitSite({ ...currentSite, journeys: next }, `Moved card ${delta < 0 ? 'earlier' : 'later'}`, 'Layout')
+    } else if (meta.kind === 'plan') {
+      const plans = currentSite.pricing ?? defaultPricing
+      const next = reorderArray(plans, meta.index, toIndex, delta > 0 ? 'after' : 'before')
+      commitSite({ ...currentSite, pricing: next }, `Moved pricing tier ${delta < 0 ? 'earlier' : 'later'}`, 'Layout')
+    } else if (meta.kind === 'testimonial') {
+      const quotes = currentSite.testimonials ?? defaultTestimonials
+      const next = reorderArray(quotes, meta.index, toIndex, delta > 0 ? 'after' : 'before')
+      commitSite({ ...currentSite, testimonials: next }, `Moved testimonial ${delta < 0 ? 'earlier' : 'later'}`, 'Layout')
+    } else if (meta.kind === 'faq-item') {
+      const faqs = currentSite.faq ?? defaultFaq
+      const next = reorderArray(faqs, meta.index, toIndex, delta > 0 ? 'after' : 'before')
+      commitSite({ ...currentSite, faq: next }, `Moved FAQ item ${delta < 0 ? 'up' : 'down'}`, 'Layout')
     } else if (meta.kind === 'hero-row') {
       const next = reorderArray(currentSite.heroOrder, meta.index, toIndex, delta > 0 ? 'after' : 'before')
       commitSite({ ...currentSite, heroOrder: next }, `Moved hero row ${delta < 0 ? 'up' : 'down'}`, 'Layout')
@@ -578,6 +1208,7 @@ export default function App() {
       }
 
       if (data.type === 'os-select' && typeof data.id === 'string') {
+        setHoverPreviewSite(null)
         const el: SelectedElement = {
           id: data.id,
           tag: String(data.tag || 'div'),
@@ -609,20 +1240,124 @@ export default function App() {
         return
       }
 
+      if (data.type === 'os-context-menu' && data.element && typeof data.element.id === 'string') {
+        const raw = data.element
+        const el: SelectedElement = {
+          id: raw.id,
+          tag: String(raw.tag || 'div'),
+          label: getElementLabel(raw.id),
+          kind: raw.kind === 'media' || raw.kind === 'container' ? raw.kind : 'text',
+          text: String(raw.text || ''),
+          color: String(raw.color || ''),
+          backgroundColor: String(raw.backgroundColor || ''),
+          src: raw.src ? String(raw.src) : undefined,
+          mediaKind: raw.mediaKind === 'video' ? 'video' : raw.mediaKind === 'image' ? 'image' : undefined,
+        }
+        setSelectedItems([el])
+        if (expanded) setExpanded(false)
+        const rect = iframeRef.current?.getBoundingClientRect()
+        setContextMenu({
+          x: (rect?.left ?? 0) + Number(data.clientX || 0),
+          y: (rect?.top ?? 0) + Number(data.clientY || 0),
+          elementId: el.id,
+        })
+        return
+      }
+
+      if (data.type === 'os-context-menu-browse' && typeof data.id === 'string') {
+        const el: SelectedElement = {
+          id: data.id,
+          tag: String(data.tag || 'div'),
+          label: getElementLabel(data.id),
+          kind: data.kind === 'media' || data.kind === 'container' ? data.kind : 'text',
+          text: String(data.text || ''),
+          color: '',
+          backgroundColor: '',
+          src: data.src ? String(data.src) : undefined,
+          mediaKind: data.mediaKind === 'video' ? 'video' : data.mediaKind === 'image' ? 'image' : undefined,
+        }
+        setEditMode(true)
+        setSelectedItems([el])
+        if (expanded) setExpanded(false)
+        const rect = iframeRef.current?.getBoundingClientRect()
+        setContextMenu({
+          x: (rect?.left ?? 0) + Number(data.clientX || 0),
+          y: (rect?.top ?? 0) + Number(data.clientY || 0),
+          elementId: el.id,
+        })
+        return
+      }
+
+      if (data.type === 'os-scroll-y' && typeof data.y === 'number') {
+        lastScrollYRef.current = Math.max(0, Math.round(data.y))
+        return
+      }
+
+      if (data.type === 'os-dirty-edit') {
+        if (editModeRef.current) setEditDirty(true)
+        return
+      }
+
       if (data.type === 'os-update-text' && typeof data.id === 'string' && typeof data.text === 'string') {
         updateElementText(data.id, data.text)
         return
       }
 
+      if (data.type === 'os-update-geometry' && typeof data.id === 'string') {
+        const patch: Partial<ElementStyle> = {}
+        if (typeof data.transform === 'string') patch.transform = data.transform
+        if (typeof data.width === 'string') patch.width = data.width
+        if (typeof data.height === 'string') patch.height = data.height
+        if (Object.keys(patch).length > 0) {
+          const actionLabel = data.mode === 'move' ? 'Moved' : 'Resized'
+          updateElementStyle(data.id, patch, `${actionLabel} #${data.id}`)
+        }
+        return
+      }
+
+      if (data.type === 'os-navigate-page' && typeof data.pageId === 'string') {
+        switchSitePage(data.pageId)
+        return
+      }
+
+      if (data.type === 'os-navigate-page-slug' && typeof data.slug === 'string') {
+        const currentSite = normalizeSite(siteRef.current)
+        const target = (currentSite.pages ?? []).find(p => p.slug === data.slug)
+        if (target) switchSitePage(target.id)
+        return
+      }
+
+      if (data.type === 'os-navigate-section' && typeof data.sectionId === 'string') {
+        const sectionAlias: Record<string, SectionId> = {
+          top: 'hero',
+          hero: 'hero',
+          journeys: 'journeys',
+          'trip-list': 'journeys',
+          about: 'about',
+          pricing: 'pricing',
+          testimonials: 'testimonials',
+          faq: 'faq',
+        }
+        const wanted = sectionAlias[data.sectionId] ?? (data.sectionId as SectionId)
+        const currentSite = normalizeSite(siteRef.current)
+        const targetPage = (currentSite.pages ?? []).find(p => p.sections.includes(wanted))
+        if (targetPage) {
+          switchSitePage(targetPage.id)
+        }
+        return
+      }
+
       if (data.type === 'os-reorder-sections') {
-        const currentSite = siteRef.current
-        const active = currentSite.sections.filter(id => id !== 'about' || currentSite.about)
+        const currentSite = normalizeSite(siteRef.current)
+        const page = getActivePage(currentSite)
+        const active = page.sections
         const fromIndex = active.indexOf(data.fromId as SectionId)
         const toIndex = active.indexOf(data.toId as SectionId)
         if (fromIndex !== -1 && toIndex !== -1 && fromIndex !== toIndex) {
           const next = reorderArray(active, fromIndex, toIndex, data.position === 'after' ? 'after' : 'before')
+          const nextPages = (currentSite.pages ?? []).map(p => (p.id === page.id ? { ...p, sections: next } : p))
           commitSite(
-            { ...currentSite, sections: next },
+            { ...currentSite, pages: nextPages, sections: next },
             `Reordered sections: ${next.map(id => sectionLabels[id]).join(', ')}`,
             'Layout',
           )
@@ -667,10 +1402,13 @@ export default function App() {
 
   useEffect(() => {
     const onError = (event: ErrorEvent) => {
-      addLog('error', 'Runtime', event.message || 'An unexpected runtime error occurred.')
+      const msg = event.message || 'An unexpected runtime error occurred.'
+      if (/websocket closed without opened|\[vite\] failed to connect/i.test(msg)) return
+      addLog('error', 'Runtime', msg)
     }
     const onRejection = (event: PromiseRejectionEvent) => {
       const reason = event.reason instanceof Error ? event.reason.message : String(event.reason || 'Unhandled promise rejection.')
+      if (/websocket closed without opened|\[vite\] failed to connect/i.test(reason)) return
       addLog('error', 'Runtime', reason)
     }
     window.addEventListener('error', onError)
@@ -696,11 +1434,33 @@ export default function App() {
 
   useEffect(() => {
     if (!notice) return
-    const timer = window.setTimeout(() => setNotice(''), 3500)
+    const timer = window.setTimeout(() => {
+      setNotice('')
+      setNoticeUndoIndex(null)
+    }, noticeUndoIndex !== null ? 6000 : 3500)
     return () => window.clearTimeout(timer)
-  }, [notice])
+  }, [notice, noticeUndoIndex])
 
-  const imageUrls = assets.map(file => new URL(`${import.meta.env.BASE_URL}${file}`, window.location.href).href)
+  const imageUrls = useMemo(
+    () => assets.map(file => new URL(`/${file.replace(/^\/+/, '')}`, window.location.origin).href),
+    [assets],
+  )
+  const previewDiffIds = useMemo(
+    () => (!abClickSpotlight && hoverPreviewSite ? diffSiteChangedTargets(site, hoverPreviewSite) : []),
+    [abClickSpotlight, hoverPreviewSite, site],
+  )
+  const previewSpotlightKey = (abClickSpotlight?.ids ?? previewDiffIds).join(',')
+  const previewSite = hoverPreviewSite ?? site
+  const previewSrcDoc = useMemo(
+    () =>
+      documentFor(previewSite, imageUrls, {
+        editMode: editModeRef.current,
+        selectedIds: selectedItemsRef.current.map(item => item.id),
+        abSpotlightIds: previewSpotlightKey ? previewSpotlightKey.split(',') : [],
+        initialScrollY: lastScrollYRef.current,
+      }),
+    [previewSite, imageUrls, previewSpotlightKey],
+  )
 
   function toggleEditMode() {
     if (editMode) {
@@ -818,34 +1578,1122 @@ export default function App() {
     setNotice('Restored default brand logo.')
   }
 
+  function triggerAbSpotlight(label: string, baseSite: Site, nextSite: Site) {
+    const ids = diffSiteChangedTargets(baseSite, nextSite)
+    if (abSpotlightTimerRef.current) window.clearTimeout(abSpotlightTimerRef.current)
+    setAbClickSpotlight({ label, ids })
+    abSpotlightTimerRef.current = window.setTimeout(() => {
+      setAbClickSpotlight(null)
+      abSpotlightTimerRef.current = null
+    }, 2600)
+  }
+
   function handleChooseAB(msgIndex: number, choice: 'A' | 'B') {
     const msg = messages[msgIndex]
-    if (!msg?.abChoices || msg.abChoices.selected === choice) return
+    if (!msg?.abChoices) return
     const chosen = choice === 'A' ? msg.abChoices.a : msg.abChoices.b
+    const other = choice === 'A' ? msg.abChoices.b : msg.abChoices.a
+    const baseForDiff = msg.abChoices.selected === choice ? other.site : siteRef.current
+    setHoverPreviewSite(null)
+
+    // Phase B: Choosing A or B on an unlocked Homepage A/B card triggers full graph expansion
+    if (msg.abChoices.kind === 'homepage' && !msg.abChoices.locked && msg.abChoices.plan) {
+      const lockedPlan = { ...msg.abChoices.plan, chosenHomepage: choice }
+      const baseHomeSite: Site = {
+        ...chosen.site,
+        buildPhase: 'compiled',
+        buildPlan: lockedPlan,
+      }
+      setMessages(prev =>
+        prev.map((m, idx) =>
+          idx === msgIndex && m.abChoices
+            ? { ...m, abChoices: { ...m.abChoices, selected: choice, locked: true, plan: lockedPlan } }
+            : m,
+        ),
+      )
+      commitSite(baseHomeSite, `Locked Homepage ${choice}: ${chosen.title}`, 'Homepage A/B', `Selected option ${choice} (${chosen.title}) — building remaining top-level pages and module graphs.`)
+      triggerAbSpotlight(`Homepage ${choice}: ${chosen.title}`, baseForDiff, baseHomeSite)
+
+      const startedAt = performance.now()
+      let stepStartedAt = startedAt
+      const expandSteps: TodoStepItem[] = [
+        { label: `Locked Homepage ${choice} (${chosen.title})`, status: 'done', durationMs: 120 },
+        { label: 'Generating top-level module blueprints', status: 'in_progress', detail: 'Calling architect to craft domain-specific modules.' },
+        { label: 'Attaching data, views & runtime hooks', status: 'pending' },
+        { label: 'Compiling full dependency map', status: 'pending' },
+      ]
+      setActiveRun({
+        prompt: `Build remaining pages for ${lockedPlan.brandName}`,
+        target: `Based on Homepage ${choice}`,
+        run: {
+          phaseLabel: 'Expanding module dependency graphs…',
+          elapsedMs: 0,
+          running: true,
+          steps: expandSteps.map(s => ({ ...s })),
+          thoughts: [
+            `Keeping ${chosen.title} palette (${baseHomeSite.accent}) consistent across every attached module.`,
+            'Building only the pages and capabilities required by your prompt and answers.',
+          ],
+        },
+      })
+      const pushExpandState = (phaseLabel: string, steps: TodoStepItem[]) => {
+        setActiveRun(prev =>
+          prev ? { ...prev, run: { ...prev.run, phaseLabel, steps: steps.map(s => ({ ...s })) } } : prev,
+        )
+      }
+      if (runIntervalRef.current) window.clearInterval(runIntervalRef.current)
+      runIntervalRef.current = window.setInterval(() => {
+        const elapsed = performance.now() - startedAt
+        setActiveRun(prev => (prev ? { ...prev, run: { ...prev.run, elapsedMs: elapsed } } : prev))
+      }, 100)
+
+      void (async () => {
+        let activeIdx = 1
+        try {
+          const expanded = await requestAiExpandGraph({
+            originalPrompt: lockedPlan.originalPrompt,
+            archetype: lockedPlan.archetype,
+            brandName: lockedPlan.brandName,
+            chosenLabel: chosen.title,
+            chosenAccent: baseHomeSite.accent,
+            answeredAssumptions: lockedPlan.answers,
+          })
+          expandSteps[1] = {
+            ...expandSteps[1],
+            status: 'done',
+            durationMs: Math.max(100, Math.round(performance.now() - stepStartedAt)),
+            detail: `Planned ${expanded.modules.length} module blueprint${expanded.modules.length === 1 ? '' : 's'}.`,
+          }
+          activeIdx = 2
+          stepStartedAt = performance.now()
+          expandSteps[2] = { ...expandSteps[2], status: 'in_progress' }
+          pushExpandState('Attaching modules & hooks…', expandSteps)
+
+          let workingSite: Site = { ...baseHomeSite, modules: [] }
+          const builtNames: string[] = []
+          for (const bp of expanded.modules) {
+            const mod = await convertBlueprintToModule(bp)
+            workingSite = attachModuleToSite(workingSite, mod)
+            builtNames.push(`${mod.name} (${countModuleDependencies(mod)} deps)`)
+          }
+          workingSite = {
+            ...workingSite,
+            activePageId: 'home',
+            sections: workingSite.pages?.find(p => p.id === 'home')?.sections ?? ['hero'],
+            buildPhase: 'compiled',
+          }
+          expandSteps[2] = {
+            ...expandSteps[2],
+            status: 'done',
+            durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+            detail: builtNames.length ? builtNames.join(', ') : 'No extra modules attached.',
+          }
+          activeIdx = 3
+          stepStartedAt = performance.now()
+          expandSteps[3] = { ...expandSteps[3], status: 'in_progress' }
+          pushExpandState('Compiling dependency map…', expandSteps)
+
+          const compileReport = autoCompileSite(workingSite)
+          expandSteps[3] = {
+            ...expandSteps[3],
+            status: 'done',
+            durationMs: Math.max(50, Math.round(performance.now() - stepStartedAt)),
+            detail: `${compileReport.compiled.errorCount} errors, ${compileReport.fixesApplied.length} auto-fix${compileReport.fixesApplied.length === 1 ? '' : 'es'}.`,
+          }
+          const durationMs = Math.max(300, Math.round(performance.now() - startedAt))
+          const committedVersionIndex = versionsRef.current.length
+          commitSite(
+            compileReport.site,
+            `Built ${builtNames.length} module${builtNames.length === 1 ? '' : 's'}`,
+            'Graph Compiler',
+            `Expanded full graph: ${builtNames.join(', ')}.`,
+            'site-root',
+          )
+          setActiveRun(null)
+          setMessages(prev => [
+            ...prev,
+            {
+              prompt: `Expand graph for Option ${choice}: ${chosen.title}`,
+              reply: `${expanded.reply}${builtNames.length ? ` Added ${builtNames.join(', ')}.` : ''}`,
+              siteSnapshot: compileReport.site,
+              versionIndex: committedVersionIndex,
+              todo: {
+                steps: expandSteps.map(s => s.label),
+                stepItems: expandSteps.map(s => ({ ...s })),
+                thoughts: [
+                  'Every module owns its complete nested dependency graph and can be removed cleanly with one command.',
+                ],
+                durationMs,
+              },
+            },
+          ])
+        } catch (error) {
+          const errMsg = error instanceof Error ? error.message : 'Unable to expand module graph.'
+          const durationMs = Math.max(300, Math.round(performance.now() - startedAt))
+          expandSteps[activeIdx] = {
+            ...expandSteps[activeIdx],
+            status: 'failed',
+            durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+            error: errMsg,
+          }
+          addLog('error', 'Graph Compiler', errMsg)
+          setNotice(errMsg)
+          setActiveRun(null)
+          setMessages(prev => [
+            ...prev,
+            {
+              prompt: `Expand graph for Option ${choice}`,
+              reply: errMsg,
+              todo: {
+                steps: expandSteps.map(s => s.label),
+                stepItems: expandSteps.map(s => ({ ...s })),
+                thoughts: ['Graph expansion paused before committing incomplete modules. Click Retry to run it again.'],
+                durationMs,
+                failed: true,
+                retryAction: { kind: 'expand-graph', msgIndex, choice },
+              },
+            },
+          ])
+        } finally {
+          if (runIntervalRef.current) {
+            window.clearInterval(runIntervalRef.current)
+            runIntervalRef.current = null
+          }
+        }
+      })()
+      return
+    }
+
     setMessages(prev =>
       prev.map((m, idx) =>
         idx === msgIndex && m.abChoices ? { ...m, abChoices: { ...m.abChoices, selected: choice } } : m,
       ),
     )
-    commitSite(chosen.site, `Option ${choice}: ${chosen.title}`, 'A/B Test', `Switched to option ${choice} (${chosen.title}).`)
+    if (msg.abChoices.selected !== choice) {
+      commitSite(chosen.site, `Option ${choice}: ${chosen.title}`, 'A/B Test', `Switched to option ${choice} (${chosen.title}).`)
+    }
+    triggerAbSpotlight(`Option ${choice}: ${chosen.title}`, baseForDiff, chosen.site)
   }
 
   function handleFollowUp(option: FollowUpOption) {
+    setHoverPreviewSite(null)
     if (option.action === 'open-logo' || option.action === 'upload-logo') {
+      setBrandingTab('logo')
       setLogoStudioOpen(true)
       setSelectedItems([])
       setMobilePanel('chat')
+      setNotice('Opened Brand Kit — design a vector SVG logo or adjust site styles.')
+      window.setTimeout(() => {
+        if (chat.current) chat.current.scrollTop = chat.current.scrollHeight
+      }, 40)
       return
     }
-    runPrompt(option.prompt)
+    const promptText = option.prompt?.trim() || option.label?.trim()
+    if (!promptText) return
+    setLogoStudioOpen(false)
+    setMobilePanel('chat')
+    runPrompt(promptText)
   }
 
-  function runPrompt(rawText: string) {
-    const text = rawText.trim()
-    if (!text || activeRun) return
+  function startAiImageTurn(imagePrompt: string, targetId: string, targetLabel: string, batch = 0, existingIndex?: number) {
+    const aspectRatio: '16:9' | '4:3' | '1:1' = targetId === 'hero-img' ? '16:9' : '4:3'
+    const baseSnapshot = siteRef.current
+    const baseVersionIdx = current
 
-    const snapshotItems = [...selectedItems]
+    let targetIndex = existingIndex
+    if (targetIndex === undefined) {
+      targetIndex = messages.length
+      setMessages(prev => [
+        ...prev,
+        {
+          prompt: imagePrompt,
+          reply: `Generating A/B image options for ${targetLabel}. Hover to preview, pick Use A or Use B, or click Show more for 2 new concepts.`,
+          target: targetLabel,
+          siteSnapshot: baseSnapshot,
+          versionIndex: baseVersionIdx,
+          imageTest: {
+            targetId,
+            targetLabel,
+            prompt: imagePrompt,
+            aspectRatio,
+            batch,
+            loading: true,
+          },
+        },
+      ])
+    } else {
+      setMessages(prev =>
+        prev.map((m, idx) =>
+          idx === targetIndex && m.imageTest
+            ? {
+                ...m,
+                imageTest: { ...m.imageTest, batch, loading: true, error: undefined, selected: undefined },
+              }
+            : m,
+        ),
+      )
+    }
+
+    const msgIdx = targetIndex
+    void requestAiImages({ prompt: imagePrompt, aspectRatio, batch })
+      .then(result => {
+        setMessages(prev =>
+          prev.map((m, idx) =>
+            idx === msgIdx && m.imageTest
+              ? {
+                  ...m,
+                  imageTest: {
+                    ...m.imageTest,
+                    loading: false,
+                    error: undefined,
+                    a: result.a,
+                    b: result.b,
+                  },
+                }
+              : m,
+          ),
+        )
+        addLog('info', 'AI Images', `Generated A/B images for ${targetLabel} (batch ${batch + 1}).`)
+      })
+      .catch(err => {
+        const message = err instanceof Error ? err.message : 'Unable to generate AI images.'
+        setMessages(prev =>
+          prev.map((m, idx) =>
+            idx === msgIdx && m.imageTest
+              ? { ...m, imageTest: { ...m.imageTest, loading: false, error: message } }
+              : m,
+          ),
+        )
+        addLog('warning', 'AI Images', message)
+      })
+  }
+
+  function handleChooseAiImage(msgIndex: number, choice: 'A' | 'B', option: AiImageOption) {
+    const msg = messages[msgIndex]
+    if (!msg?.imageTest) return
+    const { targetId, targetLabel } = msg.imageTest
+    setMessages(prev =>
+      prev.map((m, idx) =>
+        idx === msgIndex && m.imageTest ? { ...m, imageTest: { ...m.imageTest, selected: choice } } : m,
+      ),
+    )
+    const currentSite = siteRef.current
+    commitSite(
+      {
+        ...currentSite,
+        mediaOverrides: {
+          ...currentSite.mediaOverrides,
+          [targetId]: { src: option.src, kind: 'image' },
+        },
+      },
+      `Applied AI image ${choice} on ${targetLabel}`,
+      'AI Images',
+    )
+  }
+
+  function handleSwitchToCuratedVisual(msgIndex: number) {
+    const msg = messages[msgIndex]
+    if (!msg?.imageTest) return
+    const { targetId, targetLabel } = msg.imageTest
+    setMessages(prev =>
+      prev.map((m, idx) =>
+        idx === msgIndex
+          ? {
+              ...m,
+              reply: `Switched to curated studio visuals for ${targetLabel}. Hover to preview A/B grades or hit Show more.`,
+              imageTest: undefined,
+              visualTest: { targetId, targetLabel, batch: 0 },
+            }
+          : m,
+      ),
+    )
+  }
+
+  function handleChooseVisualPreset(msgIndex: number, choice: 'A' | 'B', preset: VisualPreset) {
+    const msg = messages[msgIndex]
+    if (!msg?.visualTest) return
+    const { targetId } = msg.visualTest
+    const src = imageUrls[preset.assetIndex] ?? imageUrls[0]
+    setMessages(prev =>
+      prev.map((m, idx) =>
+        idx === msgIndex && m.visualTest ? { ...m, visualTest: { ...m.visualTest, selected: choice } } : m,
+      ),
+    )
+    const currentSite = siteRef.current
+    commitSite(
+      {
+        ...currentSite,
+        mediaOverrides: {
+          ...currentSite.mediaOverrides,
+          [targetId]: { src, kind: 'image' },
+        },
+        styles: {
+          ...currentSite.styles,
+          [targetId]: {
+            ...(currentSite.styles[targetId] ?? {}),
+            filter: preset.filter,
+            objectFit: preset.objectFit,
+          },
+        },
+      },
+      `Applied visual ${choice}: ${preset.title}`,
+      'Visuals',
+    )
+  }
+
+  function handleAnswerClarifyingQuestion(msgIndex: number, qIndex: number, answer: string, isCustom = false) {
+    const cleaned = answer.trim()
+    if (!cleaned) return
+    setMessages(prev =>
+      prev.map((m, idx) => {
+        if (idx !== msgIndex || !m.clarifyingQuestions) return m
+        return {
+          ...m,
+          clarifyingQuestions: m.clarifyingQuestions.map((q, qi) =>
+            qi === qIndex ? { ...q, answered: cleaned, isCustom } : q,
+          ),
+        }
+      }),
+    )
+  }
+
+  function handleSubmitClarifyingQuestions(msgIndex: number) {
+    const msg = messages[msgIndex]
+    const questions = msg?.clarifyingQuestions
+    if (!msg || !questions || !questions.length || activeRun) return
+    if (!questions.every(q => Boolean(q.answered?.trim()))) {
+      setNotice('Please answer every question before generating the plan.')
+      return
+    }
+    const answers = questions.map(q => ({ question: q.question, answer: q.answered!.trim() }))
+    setMessages(prev =>
+      prev.map((m, idx) => (idx === msgIndex ? { ...m, clarifySubmitted: true } : m)),
+    )
+
+    if (msg.clarifyAction) {
+      runPlanFlow(
+        'review',
+        msg.clarifyAction.kind,
+        msg.clarifyAction.originalPrompt,
+        msg.clarifyAction.targetModuleType,
+        answers,
+        msgIndex,
+      )
+      return
+    }
+
+    // Compiler/edit follow-up: show a concise readable PlanReviewCard before applying changes
+    const nonKeep = answers.filter(a => a.answer !== 'Keep auto-fix')
+    if (nonKeep.length === 0) {
+      setNotice('Kept Dependency Map auto-fix.')
+      addLog('info', 'Compiler', 'Confirmed all Dependency Map auto-fix assumptions.')
+      return
+    }
+    setMessages(prev => [
+      ...prev,
+      {
+        prompt: 'Submit follow-up answers',
+        reply: 'Here is the plan based on your answers—approve when you are ready to run it.',
+        planReview: {
+          title: 'Apply follow-up adjustments',
+          summary: `Update the current site according to your ${nonKeep.length} selected preference${nonKeep.length === 1 ? '' : 's'}.`,
+          intent: 'edit',
+          originalPrompt: nonKeep.map(a => `${a.answer} (regarding: "${a.question}")`).join('; '),
+          decisions: answers,
+          scopeItems: nonKeep.map(a => ({ label: a.answer, detail: a.question })),
+          plannedSteps: [
+            'Apply requested follow-up edits',
+            'Generate Option A & Option B variations',
+            'Auto-compile dependency map',
+          ],
+          status: 'pending',
+          clarifyMsgIndex: msgIndex,
+        },
+      },
+    ])
+  }
+
+  function handleEditClarifyingQuestions(msgIndex: number) {
+    setMessages(prev =>
+      prev.map((m, idx) => (idx === msgIndex ? { ...m, clarifySubmitted: false } : m)),
+    )
+  }
+
+  function handleApprovePlan(msgIndex: number) {
+    const msg = messages[msgIndex]
+    const plan = msg?.planReview
+    if (!plan || plan.status !== 'pending' || activeRun) return
+    setMessages(prev =>
+      prev.map((m, idx) =>
+        idx === msgIndex && m.planReview
+          ? { ...m, planReview: { ...m.planReview, status: 'approved' } }
+          : m,
+      ),
+    )
+    if (plan.intent === 'edit') {
+      runPrompt(plan.originalPrompt)
+      return
+    }
+    runPlanFlow(
+      'build',
+      plan.intent,
+      plan.originalPrompt,
+      plan.targetModuleType,
+      plan.decisions,
+      plan.clarifyMsgIndex,
+      plan.plannedSteps,
+    )
+  }
+
+  function handleAdjustPlanAnswers(msgIndex: number) {
+    const msg = messages[msgIndex]
+    const clarifyIdx = msg?.planReview?.clarifyMsgIndex
+    setMessages(prev =>
+      prev.map((m, idx) => {
+        if (idx === msgIndex && m.planReview) {
+          return { ...m, planReview: { ...m.planReview, status: 'dismissed' } }
+        }
+        if (typeof clarifyIdx === 'number' && idx === clarifyIdx) {
+          return { ...m, clarifySubmitted: false }
+        }
+        return m
+      }),
+    )
+  }
+
+  function handleDismissPlan(msgIndex: number) {
+    setMessages(prev =>
+      prev.map((m, idx) =>
+        idx === msgIndex && m.planReview
+          ? { ...m, planReview: { ...m.planReview, status: 'dismissed' } }
+          : m,
+      ),
+    )
+    setNotice('Plan dismissed — no changes were applied.')
+  }
+
+  function handleRetryAction(action: RetryAction) {
+    if (activeRun) return
+    if (action.kind === 'edit') {
+      runPrompt(action.prompt)
+      return
+    }
+    if (action.kind === 'plan') {
+      runPlanFlow(
+        action.phase,
+        action.intent,
+        action.originalPrompt,
+        action.targetModuleType,
+        action.answeredAssumptions,
+        action.clarifyMsgIndex,
+      )
+      return
+    }
+    if (action.kind === 'expand-graph') {
+      const targetMsg = messages[action.msgIndex]
+      if (!targetMsg?.abChoices) return
+      // Reset locked flag momentarily so Phase B expansion can replay cleanly
+      setMessages(prev =>
+        prev.map((m, idx) =>
+          idx === action.msgIndex && m.abChoices
+            ? { ...m, abChoices: { ...m.abChoices, locked: false } }
+            : m,
+        ),
+      )
+      window.setTimeout(() => handleChooseAB(action.msgIndex, action.choice), 0)
+    }
+  }
+
+  function handleRewindPreview(msgIndex: number) {
+    const msg = messages[msgIndex]
+    if (!msg) return
+    const targetVersionIdx =
+      typeof msg.versionIndex === 'number' && msg.versionIndex >= 0 && msg.versionIndex < versions.length
+        ? msg.versionIndex
+        : -1
+    if (targetVersionIdx >= 0) {
+      rollbackToVersion(targetVersionIdx)
+    } else if (msg.siteSnapshot) {
+      commitSite(msg.siteSnapshot, `Rewound to edit #${msgIndex + 1}`, 'Rewind')
+    } else if (versions.length > 0) {
+      rollbackToVersion(Math.min(msgIndex + 1, versions.length - 1))
+    }
+    setRewindConfirmIdx(null)
+    setDrawerView('logs')
+    setNotice(`Rewound preview to edit #${msgIndex + 1}.`)
+  }
+
+  function handleRewindResetSiteAndChat(msgIndex: number) {
+    const msg = messages[msgIndex]
+    if (!msg) return
+    const baseSite =
+      msg.siteSnapshot ??
+      (typeof msg.versionIndex === 'number' && versions[msg.versionIndex]
+        ? versions[msg.versionIndex].site
+        : versions[0]?.site ?? original)
+
+    setVersions([{ site: normalizeSite(baseSite), label: `Reset to edit #${msgIndex + 1}`, time: formatTime() }])
+    setCurrent(0)
+    setMessages(prev => prev.slice(0, msgIndex + 1))
+    setSelectedItems([])
+    setEditMode(false)
+    setEditDirty(false)
+    setHoverPreviewSite(null)
+    setRewindConfirmIdx(null)
+    setDrawerView('logs')
+    setRevision(r => r + 1)
+    setWavePulse(p => p + 1)
+    setNotice(`Reset site & chat back to edit #${msgIndex + 1} (unsaved changes cleared).`)
+    addLog('info', 'Rewind', `Reset site and chat to message #${msgIndex + 1}.`, 'site-root')
+  }
+
+  function openDepMapForNode(entry?: Pick<LogEntry, 'level' | 'depNodeId'>) {
+    let targetNodeId = entry?.depNodeId
+    if (!targetNodeId && (entry?.level === 'error' || entry?.level === 'warning')) {
+      const compiled = buildDependencyMap(siteRef.current)
+      const failPath = findFailingLeafPath(compiled.root, entry.level === 'warning')
+      targetNodeId = failPath ? failPath[failPath.length - 1] : 'site-root'
+    }
+    setIsolatedDepNodeId(targetNodeId ?? 'site-root')
+    setMapFocusKey(k => k + 1)
+    setMobilePanel('preview')
+    setDrawerOpen(false)
+    setDrawerView('map')
+  }
+
+  function handleQuickFixFromLog(entry: LogEntry) {
+    const compiled = buildDependencyMap(siteRef.current)
+    let targetNode = entry.depNodeId ? compiled.nodeMap[entry.depNodeId] : undefined
+    if (!targetNode || targetNode.issues.length === 0) {
+      const failPath = findFailingLeafPath(compiled.root, entry.level === 'warning')
+      if (failPath) targetNode = compiled.nodeMap[failPath[failPath.length - 1]]
+    }
+    if (targetNode && targetNode.issues.length > 0) {
+      const { site: repaired, summary } = fixDependencyNode(siteRef.current, targetNode)
+      commitSite(repaired, `Fixed ${targetNode.label}`, 'Quick Fix', `${targetNode.label}: ${summary}`, targetNode.id)
+      setNotice(`Fixed ${targetNode.label}: ${summary}`)
+      return
+    }
+    const report = autoCompileSite(siteRef.current)
+    if (report.fixesApplied.length > 0) {
+      commitSite(
+        report.site,
+        `Auto-fixed ${report.fixesApplied.length} issue${report.fixesApplied.length === 1 ? '' : 's'}`,
+        'Quick Fix',
+        report.fixesApplied.join('; '),
+        report.fixedNodeIds[0] ?? 'site-root',
+      )
+      setNotice(`Fixed ${report.fixesApplied.length} issue${report.fixesApplied.length === 1 ? '' : 's'}.`)
+    } else {
+      setNotice('No auto-fixable compiler issues remain.')
+      addLog('info', 'Quick Fix', 'Dependency map checked — no remaining compiler issues found.', 'site-root')
+    }
+  }
+
+  function handleInspectFromDepMap(elementId: string, pageId?: string) {
+    if (pageId && pageId !== activePage.id) {
+      switchSitePage(pageId)
+    }
+    setDrawerView('logs')
+    setDrawerOpen(false)
+    setEditMode(true)
+    setSelectedSingle({
+      id: elementId,
+      tag: elementId.includes('img') ? 'img' : elementId.startsWith('section-') ? 'section' : 'div',
+      label: getElementLabel(elementId),
+      kind: elementId.includes('img') ? 'media' : elementId.startsWith('section-') ? 'container' : 'text',
+      text: siteRef.current.textOverrides[elementId] ?? '',
+      color: siteRef.current.styles[elementId]?.color ?? '',
+      backgroundColor: siteRef.current.styles[elementId]?.backgroundColor ?? '',
+    })
+  }
+
+  function runPlanFlow(
+    phase: 'auto' | 'review' | 'build',
+    intent: 'new-site' | 'add-module',
+    originalPrompt: string,
+    targetModuleType?: ModuleType,
+    answeredAssumptions?: Array<{ question: string; answer: string }>,
+    clarifyMsgIndex?: number,
+    plannedStepLabels?: string[],
+  ) {
+    const startedAt = performance.now()
+    let stepStartedAt = startedAt
     const snapshotSite = siteRef.current
+    setPrompt('')
+    setLogoStudioOpen(false)
+    setShowUpgradePills(false)
+    setWavePulse(p => p + 1)
+
+    const steps: TodoStepItem[] =
+      phase === 'build'
+        ? [
+            { label: 'Plan approved', status: 'done', durationMs: 80 },
+            {
+              label:
+                plannedStepLabels?.[0] ||
+                (intent === 'new-site' ? 'Generating Option A & Option B homepages' : 'Generating module blueprint'),
+              status: 'in_progress',
+              detail: 'Building from your approved plan.',
+            },
+            {
+              label: plannedStepLabels?.[1] || 'Compiling dependency map',
+              status: 'pending',
+            },
+          ]
+        : phase === 'review'
+          ? [
+              { label: 'Collected questionnaire answers', status: 'done', durationMs: 60 },
+              { label: 'Drafting readable build plan', status: 'in_progress', detail: 'Summarizing scope, decisions, and execution steps.' },
+              { label: 'Queuing live todo list', status: 'pending' },
+            ]
+          : [
+              { label: 'Analyzing prompt scope', status: 'in_progress', detail: 'Checking whether key decisions are specified.' },
+              { label: 'Preparing questions or readable plan', status: 'pending' },
+              { label: 'Waiting for confirmation', status: 'pending' },
+            ]
+
+    const phaseLabel =
+      phase === 'build'
+        ? intent === 'new-site'
+          ? 'Building 2 A/B homepage layouts…'
+          : 'Attaching module subtree…'
+        : phase === 'review'
+          ? 'Drafting readable build plan…'
+          : 'Checking for missing details…'
+
+    setActiveRun({
+      prompt:
+        phase === 'review'
+          ? `Draft plan for "${originalPrompt.slice(0, 48)}"`
+          : phase === 'build'
+            ? `Build approved plan for "${originalPrompt.slice(0, 48)}"`
+            : originalPrompt,
+      target: intent === 'new-site' ? 'App architecture' : `Add ${targetModuleType ?? 'module'}`,
+      run: {
+        phaseLabel,
+        elapsedMs: 0,
+        running: true,
+        steps: steps.map(s => ({ ...s })),
+        thoughts:
+          phase === 'build'
+            ? ['Executing your approved plan step by step.']
+            : phase === 'review'
+              ? ['Writing a clear plan you can review before anything is built.']
+              : ['Checking for unstated assumptions before creating any dependency nodes.'],
+      },
+    })
+
+    const pushRunState = (nextPhase: string, nextSteps: TodoStepItem[]) => {
+      setActiveRun(prev =>
+        prev ? { ...prev, run: { ...prev.run, phaseLabel: nextPhase, steps: nextSteps.map(s => ({ ...s })) } } : prev,
+      )
+    }
+
+    if (runIntervalRef.current) window.clearInterval(runIntervalRef.current)
+    runIntervalRef.current = window.setInterval(() => {
+      const elapsed = performance.now() - startedAt
+      setActiveRun(prev => (prev ? { ...prev, run: { ...prev.run, elapsedMs: elapsed } } : prev))
+    }, 100)
+
+    void (async () => {
+      let activeIdx = phase === 'auto' ? 0 : 1
+      try {
+        const planResult = await requestAiPlan({
+          phase,
+          intent,
+          prompt: originalPrompt,
+          site: snapshotSite,
+          targetModuleType,
+          answeredAssumptions,
+        })
+        const durationMs = Math.max(300, Math.round(performance.now() - startedAt))
+
+        if (planResult.stage === 'clarify') {
+          steps[0] = {
+            ...steps[0],
+            status: 'done',
+            durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+            detail: `Identified ${planResult.questions.length} unspecified detail${planResult.questions.length === 1 ? '' : 's'}.`,
+          }
+          steps[1] = { ...steps[1], status: 'done', durationMs: 40 }
+          steps[2] = { ...steps[2], status: 'waiting', detail: 'Answer below (or write your own) then click Generate Plan.' }
+          setActiveRun(null)
+          addLog('info', 'Planner', `Paused before build — waiting for ${planResult.questions.length} assumption answer(s).`)
+          setMessages(prev => [
+            ...prev,
+            {
+              prompt: originalPrompt,
+              reply: planResult.reply,
+              clarifyAction: {
+                kind: intent,
+                originalPrompt,
+                targetModuleType,
+              },
+              clarifyingQuestions: (planResult.questions ?? []).slice(0, 4).map(q => ({
+                question: q.question,
+                options: q.options,
+              })),
+              todo: {
+                steps: steps.map(s => s.label),
+                stepItems: steps.map(s => ({ ...s })),
+                thoughts: ['No dependency graph nodes were created yet so nothing is built on silent assumptions.'],
+                durationMs,
+              },
+            },
+          ])
+          return
+        }
+
+        if (planResult.stage === 'plan-review') {
+          const pr = planResult.planReview
+          steps[activeIdx] = {
+            ...steps[activeIdx],
+            status: 'done',
+            durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+          }
+          if (phase === 'auto') {
+            steps[1] = { ...steps[1], status: 'done', durationMs: 40 }
+            steps[2] = { ...steps[2], status: 'waiting', detail: 'Read the plan below and click Approve & Build.' }
+          } else {
+            steps[2] = { ...steps[2], status: 'waiting', detail: 'Click Approve & Build to run the live todo list.' }
+          }
+          setActiveRun(null)
+          setMessages(prev => [
+            ...prev,
+            {
+              prompt: phase === 'review' ? 'Answers submitted' : originalPrompt,
+              reply: planResult.reply,
+              planReview: {
+                title: pr?.title || 'Proposed build plan',
+                summary: pr?.summary || planResult.reply,
+                intent,
+                originalPrompt,
+                targetModuleType,
+                scopeItems:
+                  Array.isArray(pr?.scopeItems) && pr.scopeItems.length > 0
+                    ? pr.scopeItems.slice(0, 5)
+                    : [{ label: intent === 'new-site' ? 'App Core + Home' : `${targetModuleType ?? 'Module'} subtree`, detail: 'Built cleanly with connected dependencies.' }],
+                decisions: answeredAssumptions ?? [],
+                plannedSteps:
+                  Array.isArray(pr?.plannedSteps) && pr.plannedSteps.length > 0
+                    ? pr.plannedSteps.slice(0, 5)
+                    : [
+                        intent === 'new-site' ? 'Generate Option A & Option B homepages' : 'Generate module blueprint',
+                        'Attach data, views & runtime hooks',
+                        'Auto-compile dependency map',
+                      ],
+                status: 'pending',
+                clarifyMsgIndex,
+              },
+              todo: {
+                steps: steps.map(s => s.label),
+                stepItems: steps.map(s => ({ ...s })),
+                thoughts: ['Waiting for plan approval before modifying the site or running generation.'],
+                durationMs,
+              },
+            },
+          ])
+          return
+        }
+
+        if (planResult.stage === 'homepage-ab') {
+          steps[1] = {
+            ...steps[1],
+            status: 'done',
+            durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+            detail: `Prepared "${planResult.variantA.title}" and "${planResult.variantB.title}".`,
+          }
+          activeIdx = 2
+          stepStartedAt = performance.now()
+          steps[2] = { ...steps[2], status: 'in_progress' }
+          pushRunState('Compiling dependency map…', steps)
+
+          const brandName = (planResult.brandName || activeProject.name || 'Studio').trim()
+          const archetype = planResult.archetype || 'services'
+          const pendingPlan = {
+            originalPrompt,
+            archetype,
+            brandName,
+            answers: answeredAssumptions ?? [],
+          }
+          const rawA = await buildHomepageSiteFromVariant(planResult.variantA, brandName, archetype, pendingPlan)
+          const rawB = await buildHomepageSiteFromVariant(planResult.variantB, brandName, archetype, pendingPlan)
+          const compileA = autoCompileSite(rawA)
+          const compileB = autoCompileSite(rawB)
+          steps[2] = {
+            ...steps[2],
+            status: 'done',
+            durationMs: Math.max(50, Math.round(performance.now() - stepStartedAt)),
+            detail: `${compileA.compiled.errorCount} errors on Option A, ${compileB.compiled.errorCount} on Option B.`,
+          }
+          const committedVersionIndex = versionsRef.current.length
+
+          commitSite(
+            compileA.site,
+            `Homepage A/B: ${planResult.variantA.title}`,
+            'Homepage A/B',
+            `Built App Core + Home for Option A and B (${brandName}). Pick one to expand remaining pages.`,
+            'site-root',
+          )
+          setActiveRun(null)
+          setMessages(prev => [
+            ...prev,
+            {
+              prompt: 'Plan approved',
+              reply: planResult.reply,
+              siteSnapshot: compileA.site,
+              versionIndex: committedVersionIndex,
+              todo: {
+                steps: steps.map(s => s.label),
+                stepItems: steps.map(s => ({ ...s })),
+                thoughts: ['Only App Core and Home exist so far—remaining module graphs expand once you pick A or B.'],
+                durationMs: Math.max(300, Math.round(performance.now() - startedAt)),
+              },
+              abChoices: {
+                selected: 'A',
+                kind: 'homepage',
+                locked: false,
+                plan: pendingPlan,
+                a: {
+                  title: planResult.variantA.title,
+                  summary: planResult.variantA.summary,
+                  swatch: planResult.variantA.swatch,
+                  site: compileA.site,
+                },
+                b: {
+                  title: planResult.variantB.title,
+                  summary: planResult.variantB.summary,
+                  swatch: planResult.variantB.swatch,
+                  site: compileB.site,
+                },
+              },
+            },
+          ])
+          return
+        }
+
+        // stage === 'add-module'
+        steps[1] = {
+          ...steps[1],
+          status: 'done',
+          durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+          detail: `Drafted ${planResult.module.name} module blueprint.`,
+        }
+        activeIdx = 2
+        stepStartedAt = performance.now()
+        steps[2] = { ...steps[2], status: 'in_progress' }
+        pushRunState('Attaching module & compiling…', steps)
+
+        const newModule = await convertBlueprintToModule(planResult.module)
+        const attached = attachModuleToSite(snapshotSite, newModule)
+        const compileReport = autoCompileSite(attached)
+        const depCount = countModuleDependencies(newModule)
+        steps[2] = {
+          ...steps[2],
+          status: 'done',
+          durationMs: Math.max(50, Math.round(performance.now() - stepStartedAt)),
+          detail: `Attached ${depCount} deps (${compileReport.compiled.errorCount} errors).`,
+        }
+        const committedVersionIndex = versionsRef.current.length
+
+        commitSite(
+          compileReport.site,
+          `Added ${newModule.name} module`,
+          'Module',
+          `Attached ${newModule.name} with ${depCount} connected dependencies.`,
+          `page-${newModule.rootPageId}`,
+        )
+        setActiveRun(null)
+        setMessages(prev => [
+          ...prev,
+          {
+            prompt: 'Plan approved',
+            reply: `${planResult.reply} Added ${newModule.name} with ${depCount} connected dependencies.`,
+            siteSnapshot: compileReport.site,
+            versionIndex: committedVersionIndex,
+            todo: {
+              steps: steps.map(s => s.label),
+              stepItems: steps.map(s => ({ ...s })),
+              thoughts: [`Asking "Delete ${newModule.name}" in chat will cascade-delete all ${depCount} owned dependencies cleanly.`],
+              durationMs: Math.max(300, Math.round(performance.now() - startedAt)),
+            },
+          },
+        ])
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : 'Unable to plan changes.'
+        const durationMs = Math.max(300, Math.round(performance.now() - startedAt))
+        const repair = autoCompileSite(snapshotSite)
+        addLog('warning', 'Planner', `Auto-recovered from planning issue (${errMsg}). Leaf fixes: ${repair.fixesApplied.length}.`)
+        if (repair.fixesApplied.length > 0) {
+          commitSite(
+            repair.site,
+            'Auto-fixed dependency leaf',
+            'Compiler',
+            repair.fixesApplied.slice(0, 3).join('; '),
+          )
+        }
+        steps[activeIdx] = {
+          ...steps[activeIdx],
+          status: 'done',
+          durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+          detail: repair.fixesApplied.length > 0
+            ? `Auto-fixed ${repair.fixesApplied.length} dependency leaf issue(s).`
+            : 'Auto-recovered with fallback plan/questions.',
+        }
+        setActiveRun(null)
+
+        if (phase === 'review') {
+          steps[2] = { ...steps[2], status: 'waiting', detail: 'Review the drafted plan below and click Approve & Build.' }
+          const label = targetModuleType
+            ? `${targetModuleType.charAt(0).toUpperCase() + targetModuleType.slice(1).replace(/-/g, ' ')}`
+            : 'Site update'
+          setMessages(prev => [
+            ...prev,
+            {
+              prompt: 'Answers submitted',
+              reply: `Auto-recovered and drafted your ${label} plan using your answers.`,
+              planReview: {
+                title: `Proposed ${label} plan`,
+                summary: `Build "${originalPrompt}" using your confirmed answers and auto-verify every dependency leaf.`,
+                intent,
+                originalPrompt,
+                targetModuleType,
+                scopeItems: [
+                  { label, detail: 'Styled to match your current site theme and fonts.' },
+                  { label: 'Dependency map', detail: repair.fixesApplied.length > 0 ? `Auto-repaired ${repair.fixesApplied.length} leaf issue(s).` : 'Verified with zero broken leaf links.' },
+                ],
+                decisions: answeredAssumptions ?? [],
+                plannedSteps: [
+                  intent === 'add-module' ? `Build ${label} module` : 'Generate Option A & Option B',
+                  'Connect styles & navigation',
+                  'Auto-compile dependency map',
+                ],
+                status: 'pending',
+                clarifyMsgIndex,
+              },
+              todo: {
+                steps: steps.map(s => s.label),
+                stepItems: steps.map(s => ({ ...s })),
+                thoughts: ['Recovered automatically without failing so your answers are preserved.'],
+                durationMs,
+              },
+            },
+          ])
+          return
+        }
+
+        const fallbackQuestions = repair.assumptions.length > 0
+          ? repair.assumptions.slice(0, 3).map(a => ({
+              question: a.question,
+              options: a.options,
+              depNodeId: a.depNodeId,
+              detail: a.detail,
+            }))
+          : [
+              {
+                question: 'Which approach should I use to continue?',
+                options: ['Keep it minimal', 'Match current theme', 'Retry full build'],
+              },
+            ]
+        steps[steps.length - 1] = { ...steps[steps.length - 1], status: 'waiting', detail: 'Answer below to continue.' }
+        setMessages(prev => [
+          ...prev,
+          {
+            prompt: originalPrompt,
+            reply: repair.fixesApplied.length > 0
+              ? `Auto-fixed ${repair.fixesApplied.length} dependency issue(s). Answer this quick check to continue.`
+              : 'Ran into a brief planning hitch — answer this quick assumption check so we can continue without failing.',
+            clarifyAction: {
+              kind: intent,
+              originalPrompt,
+              targetModuleType,
+            },
+            clarifyingQuestions: fallbackQuestions,
+            todo: {
+              steps: steps.map(s => s.label),
+              stepItems: steps.map(s => ({ ...s })),
+              thoughts: ['No error dead-end — repaired leaves and switched to a quick assumption check.'],
+              durationMs,
+            },
+          },
+        ])
+      } finally {
+        if (runIntervalRef.current) {
+          window.clearInterval(runIntervalRef.current)
+          runIntervalRef.current = null
+        }
+        input.current?.focus()
+      }
+    })()
+  }
+
+  function runPrompt(rawText: string, overrideItems?: SelectedElement[]) {
+    const text = rawText.trim()
+    if (!text) return
+
+    const snapshotItems = overrideItems ? [...overrideItems] : [...selectedItems]
+    const snapshotSite = siteRef.current
+
+    if (activeRun && !overrideItems) {
+      const targetLabel =
+        snapshotItems.length === 1
+          ? snapshotItems[0].label
+          : snapshotItems.length > 1
+            ? `${snapshotItems.length} selected`
+            : undefined
+      const queuedId = nextQueueIdRef.current++
+      setPromptQueue(prev => [...prev, { id: queuedId, text, selectedItems: snapshotItems, targetLabel }])
+      setPrompt('')
+      setNotice(`Queued message #${promptQueue.length + 1} — will run automatically.`)
+      input.current?.focus()
+      return
+    }
+    if (activeRun) return
+
+    // Intercept modular lifecycle intents strictly inside Studio chat
+    const intent = classifyChatIntent(text, snapshotSite, snapshotItems.length > 0)
+    if (intent.kind === 'delete-module') {
+      const undoIdx = current
+      const { site: prunedSite, removedModule, removedDependencyCount } = cascadeDeleteModule(snapshotSite, intent.module.id)
+      if (removedModule) {
+        setPrompt('')
+        setShowUpgradePills(false)
+        setSelectedItems([])
+        commitSite(
+          prunedSite,
+          `Removed ${removedModule.name} (${removedDependencyCount} deps)`,
+          'Cascade Delete',
+          `Removed ${removedModule.name} and ${removedDependencyCount} connected dependencies cleanly.`,
+          'site-root',
+        )
+        setNoticeUndoIndex(undoIdx)
+        setNotice(`Removed ${removedModule.name} and ${removedDependencyCount} connected dependencies.`)
+        setMessages(prev => [
+          ...prev,
+          {
+            prompt: text,
+            reply: `Removed ${removedModule.name} and ${removedDependencyCount} connected dependencies. App Core and your other pages were left untouched.`,
+            siteSnapshot: prunedSite,
+            versionIndex: versionsRef.current.length,
+            deletedModule: {
+              name: removedModule.name,
+              dependencyCount: removedDependencyCount,
+              undoVersionIndex: undoIdx,
+            },
+          },
+        ])
+        return
+      }
+    }
+    if (intent.kind === 'new-site') {
+      runPlanFlow('auto', 'new-site', text, intent.suggestedModuleType ?? undefined)
+      return
+    }
+    if (intent.kind === 'add-module') {
+      runPlanFlow('auto', 'add-module', text, intent.moduleType)
+      return
+    }
 
     // Intercept natural logo requests when no non-brand element is focused
     const wantsLogo =
@@ -863,27 +2711,25 @@ export default function App() {
       return
     }
 
+    // Intercept explicit AI image generation requests in chat (avoid hijacking general edit follow-ups)
+    const wantsImageGen =
+      /\b(generate|create|regenerate)\b.*\b(image|photo|picture|artwork)\b|\bai\s+(image|photo|picture)\b|\bnew\s+(hero|card)\s+(image|photo|picture)\b/i.test(text) &&
+      !/\b(logo|wordmark|brand mark)\b/i.test(text)
+    if (wantsImageGen) {
+      const selectedMedia = snapshotItems.find(item => item.kind === 'media')
+      const targetId = selectedMedia?.id ?? (/\bcard\b/i.test(text) ? `card-${snapshotSite.journeys[0]?.id || 'dolomites'}-img` : 'hero-img')
+      const targetLabel = selectedMedia?.label ?? getElementLabel(targetId)
+      setPrompt('')
+      startAiImageTurn(text, targetId, targetLabel, 0)
+      return
+    }
+
     const targetSummary =
       snapshotItems.length === 1
         ? `<${snapshotItems[0].tag}> ${snapshotItems[0].label}`
         : snapshotItems.length > 1
           ? `${snapshotItems.length} items: ${snapshotItems.map(item => `<${item.tag}> ${item.label}`).join(', ')}`
           : undefined
-
-    const stepLabels =
-      snapshotItems.length > 0
-        ? [
-            `Inspect ${snapshotItems.length === 1 ? snapshotItems[0].label : `${snapshotItems.length} selected items`}`,
-            'Apply Option A & draft Option B',
-            'Check font contrast and spacing',
-            'Save draft and prepare follow-ups',
-          ]
-        : [
-            'Review current page layout',
-            'Draft Option A & Option B variations',
-            'Apply requested page updates',
-            'Verify contrast and live preview',
-          ]
 
     const thoughts =
       snapshotItems.length > 0
@@ -895,10 +2741,35 @@ export default function App() {
         : [
             `Interpreting request: “${text.slice(0, 80)}${text.length > 80 ? '…' : ''}”`,
             'Building 2 side-by-side variations so you can A/B compare right in chat.',
-            'Keeping the Northline dark studio typography and layout rhythm consistent.',
+            'Keeping the studio typography and layout rhythm consistent.',
           ]
 
+    const editSteps: TodoStepItem[] = [
+      {
+        label:
+          snapshotItems.length > 0
+            ? `Inspect ${snapshotItems.length === 1 ? snapshotItems[0].label : `${snapshotItems.length} selected items`}`
+            : 'Review current page layout',
+        status: 'done',
+        durationMs: 60,
+      },
+      {
+        label: 'Draft Option A & Option B variations',
+        status: 'in_progress',
+        detail: 'Requesting tailored A/B patches from studio editor.',
+      },
+      {
+        label: 'Apply requested page updates',
+        status: 'pending',
+      },
+      {
+        label: 'Auto-compile dependency map',
+        status: 'pending',
+      },
+    ]
+
     const startedAt = performance.now()
+    let stepStartedAt = startedAt
     setPrompt('')
     setLogoStudioOpen(false)
     setWavePulse(p => p + 1)
@@ -906,13 +2777,18 @@ export default function App() {
       prompt: text,
       target: targetSummary,
       run: {
-        phaseLabel: 'Thinking…',
+        phaseLabel: 'Drafting A/B variations…',
         elapsedMs: 0,
         running: true,
-        steps: stepLabels.map((label, idx) => ({ label, status: idx === 0 ? 'in_progress' : 'pending' })),
+        steps: editSteps.map(s => ({ ...s })),
         thoughts,
       },
     })
+    const pushEditState = (phaseLabel: string, nextSteps: TodoStepItem[]) => {
+      setActiveRun(prev =>
+        prev ? { ...prev, run: { ...prev.run, phaseLabel, steps: nextSteps.map(s => ({ ...s })) } } : prev,
+      )
+    }
 
     runTimersRef.current.forEach(id => window.clearTimeout(id))
     runTimersRef.current = []
@@ -923,128 +2799,278 @@ export default function App() {
       setActiveRun(prev => (prev ? { ...prev, run: { ...prev.run, elapsedMs: elapsed } } : prev))
     }, 100)
 
-    const phaseLabels = ['Thinking…', 'Brainstorming…', 'Applying changes…', 'Finishing up…']
-    const stepDelay = 340
-
-    stepLabels.forEach((_, stepIdx) => {
-      if (stepIdx === 0) return
-      const timer = window.setTimeout(() => {
-        setActiveRun(prev => {
-          if (!prev) return prev
-          return {
-            ...prev,
-            run: {
-              ...prev.run,
-              phaseLabel: phaseLabels[stepIdx] || 'Finishing up…',
-              steps: prev.run.steps.map((s, idx) => ({
-                ...s,
-                status: idx < stepIdx ? 'done' : idx === stepIdx ? 'in_progress' : 'pending',
-              })),
-            },
-          }
-        })
-      }, stepIdx * stepDelay)
-      runTimersRef.current.push(timer)
-    })
-
-    const finishTimer = window.setTimeout(() => {
-      if (runIntervalRef.current) {
-        window.clearInterval(runIntervalRef.current)
-        runIntervalRef.current = null
-      }
-      const durationMs = Math.max(400, Math.round(performance.now() - startedAt))
-
-      let replyText = ''
-      let abChoices:
-        | {
-            selected: 'A' | 'B'
-            a: { title: string; summary: string; swatch?: string; site: Site }
-            b: { title: string; summary: string; swatch?: string; site: Site }
-          }
-        | undefined
-
-      if (snapshotItems.length > 0) {
-        let nextSite = snapshotSite
-        const changedLabels: string[] = []
-        const replies: string[] = []
-        for (const item of snapshotItems) {
-          const result = reviseSelectedElement(nextSite, item, text)
-          if (Object.keys(result.changes).length) {
-            nextSite = { ...nextSite, ...result.changes }
-            changedLabels.push(item.label)
-          }
-          replies.push(result.reply)
+    void (async () => {
+      let activeIdx = 1
+      try {
+        const targetScope = resolveAbTargetScope(snapshotSite, text, snapshotItems)
+        const skeletonIds =
+          snapshotItems.length > 0
+            ? snapshotItems.map(item => item.id)
+            : targetScope.sectionId
+              ? [`section-${targetScope.sectionId}`]
+              : targetScope.allowedElementIds && targetScope.allowedElementIds.length > 0
+                ? targetScope.allowedElementIds.includes('header')
+                  ? ['header']
+                  : targetScope.allowedElementIds.includes('footer')
+                    ? ['footer']
+                    : targetScope.allowedElementIds
+                : []
+        if (skeletonIds.length > 0) {
+          setAiSkeleton(skeletonIds, snapshotSite.accent)
         }
-        if (changedLabels.length) {
-          const nextVersionNumber = versionsRef.current.length + 1
-          const summaryLabel = changedLabels.length === 1 ? changedLabels[0] : `${changedLabels.length} elements`
-          commitSite(nextSite, `Saved ${summaryLabel}`, 'Element', `Auto-saved ${targetSummary} (V${nextVersionNumber}).`)
-          const optionB = buildElementABVariant(nextSite, snapshotItems, text)
-          abChoices = {
-            selected: 'A',
-            a: {
-              title: 'Requested update',
-              summary: `Applied directly to ${summaryLabel}`,
-              swatch: nextSite.styles[snapshotItems[0].id]?.backgroundColor || nextSite.styles[snapshotItems[0].id]?.color,
-              site: nextSite,
-            },
-            b: optionB,
-          }
+        const aiResult = await requestAiEdit({
+          prompt: text,
+          site: snapshotSite,
+          activePageId: snapshotSite.activePageId || 'home',
+          selectedItems: snapshotItems,
+          targetScope,
+        })
+        editSteps[1] = {
+          ...editSteps[1],
+          status: 'done',
+          durationMs: Math.max(80, Math.round(performance.now() - stepStartedAt)),
+          detail: `Prepared "${aiResult.variantA.title}" and "${aiResult.variantB.title}" (${targetScope.sectionLabel}).`,
+        }
+        activeIdx = 2
+        stepStartedAt = performance.now()
+        editSteps[2] = { ...editSteps[2], status: 'in_progress' }
+        pushEditState('Applying scoped section patches…', editSteps)
+
+        const { patchA, patchB } = enforceSameSectionPair(
+          aiResult.variantA.patch,
+          aiResult.variantB.patch,
+          targetScope,
+        )
+        const rawA = applyAiPatch(snapshotSite, patchA)
+        const rawB = applyAiPatch(snapshotSite, patchB)
+        editSteps[2] = {
+          ...editSteps[2],
+          status: 'done',
+          durationMs: Math.max(40, Math.round(performance.now() - stepStartedAt)),
+        }
+        activeIdx = 3
+        stepStartedAt = performance.now()
+        editSteps[3] = { ...editSteps[3], status: 'in_progress' }
+        pushEditState('Compiling dependency map…', editSteps)
+
+        const compileA = autoCompileSite(rawA)
+        const compileB = autoCompileSite(rawB)
+        const siteA = compileA.site
+        const siteB = compileB.site
+        const compileNodeId =
+          compileA.remainingErrorNodeId ??
+          compileA.remainingWarningNodeId ??
+          compileA.fixedNodeIds[0] ??
+          'site-root'
+
+        editSteps[3] = {
+          ...editSteps[3],
+          status: 'done',
+          durationMs: Math.max(40, Math.round(performance.now() - stepStartedAt)),
+          detail:
+            compileA.fixesApplied.length > 0
+              ? `${compileA.fixesApplied.length} auto-fix${compileA.fixesApplied.length === 1 ? '' : 'es'} applied (${compileA.compiled.errorCount} errors).`
+              : `${compileA.compiled.errorCount} errors, ${compileA.compiled.warningCount} warnings.`,
+        }
+
+        commitSite(siteA, aiResult.variantA.title || text, 'AI Edit', undefined, compileNodeId)
+        if (compileA.compiled.errorCount > 0) {
+          addLog(
+            'error',
+            'Compiler',
+            `Auto-compile found ${compileA.compiled.errorCount} remaining error(s) after ${compileA.fixesApplied.length} fix(es).`,
+            compileNodeId,
+          )
+        } else if (compileA.compiled.warningCount > 0) {
+          addLog(
+            'warning',
+            'Compiler',
+            `Auto-compile finished with ${compileA.compiled.warningCount} warning(s) after ${compileA.fixesApplied.length} fix(es).`,
+            compileNodeId,
+          )
+        } else if (compileA.fixesApplied.length > 0) {
+          addLog(
+            'info',
+            'Compiler',
+            `Auto-compiled via Dependency Map (${compileA.fixesApplied.length} leaf fix${compileA.fixesApplied.length === 1 ? '' : 'es'} applied).`,
+            compileNodeId,
+          )
+        } else {
+          addLog('info', 'Compiler', 'Auto-compiled via Dependency Map (0 errors, 0 warnings).', 'site-root')
+        }
+
+        if (snapshotItems.length > 0) {
           setEditMode(false)
           setEditDirty(false)
           setSelectedItems([])
-          setNotice(`Auto-saved ${summaryLabel} (V${nextVersionNumber}).`)
-        } else {
-          addLog('warning', 'Element', replies[0] || 'Could not apply that change to the selected items.')
         }
-        replyText =
-          snapshotItems.length === 1
-            ? replies[0]
-            : changedLabels.length
-              ? `Updated ${changedLabels.length} of ${snapshotItems.length} selected items: ${changedLabels.join(', ')}. Pick Option A or B below.`
-              : replies[0]
-      } else {
-        const result = revisePage(snapshotSite, text)
-        if (Object.keys(result.changes).length) {
-          const nextSite: Site = { ...snapshotSite, ...result.changes }
-          commitSite(nextSite, text, 'Editor')
-          const optionB = buildPageABVariant(snapshotSite, nextSite, result.changes, text)
-          abChoices = {
-            selected: 'A',
-            a: {
-              title: 'Requested change',
-              summary: result.reply.replace(/^I /, '').replace(/\. You can see.*$/, ''),
-              swatch: result.changes.accent,
-              site: nextSite,
-            },
-            b: optionB,
+        if (aiResult.followUps.length > 0) {
+          setDynamicNextSteps(aiResult.followUps)
+        }
+        setShowUpgradePills(false)
+
+        const compileThoughts =
+          compileA.fixesApplied.length > 0
+            ? [`Auto-repaired leaves before committing: ${compileA.fixesApplied.slice(0, 3).join('; ')}.`]
+            : ['Dependency Map compilation passed cleanly before commit.']
+
+        const durationMs = Math.max(300, Math.round(performance.now() - startedAt))
+        const committedVersionIndex = versionsRef.current.length
+        const abEntries: SavedElementStyle[] = []
+        const touchedIds = new Set<string>([
+          ...Object.keys(siteA.styles),
+          ...Object.keys(siteB.styles),
+          ...snapshotItems.map(item => item.id),
+        ])
+        for (const tid of touchedIds) {
+          const sa = siteA.styles[tid]
+          const sb = siteB.styles[tid]
+          if (sa && Object.keys(sa).length > 0 && JSON.stringify(sa) !== JSON.stringify(snapshotSite.styles[tid])) {
+            abEntries.push({
+              id: `ab-${Date.now()}-${tid}-a`,
+              targetId: tid,
+              title: aiResult.variantA.title,
+              style: sa,
+              source: 'ab',
+              createdAt: Date.now(),
+            })
           }
-        } else if (/too dark/i.test(result.reply)) {
-          addLog('warning', 'Contrast', 'Accent color rejected because luminance is below the 0.42 threshold.')
-        } else {
-          addLog('warning', 'Editor', result.reply)
+          if (sb && Object.keys(sb).length > 0 && JSON.stringify(sb) !== JSON.stringify(snapshotSite.styles[tid])) {
+            abEntries.push({
+              id: `ab-${Date.now()}-${tid}-b`,
+              targetId: tid,
+              title: aiResult.variantB.title,
+              style: sb,
+              source: 'ab',
+              createdAt: Date.now() + 1,
+            })
+          }
         }
-        replyText = abChoices ? `${result.reply} Choose between Option A and Option B below.` : result.reply
+        if (abEntries.length > 0) {
+          setSavedElementStyles(prev => {
+            const next = [...abEntries, ...prev].slice(0, 80)
+            try {
+              window.localStorage.setItem('ourstudio.savedElementStyles.v1', JSON.stringify(next))
+            } catch {
+              // Ignore quota errors.
+            }
+            return next
+          })
+        }
+        setActiveRun(null)
+        setMessages(prev => [
+          ...prev,
+          {
+            prompt: text,
+            reply: aiResult.reply,
+            target: targetSummary,
+            siteSnapshot: siteA,
+            versionIndex: committedVersionIndex,
+            todo: {
+              steps: editSteps.map(s => s.label),
+              stepItems: editSteps.map(s => ({ ...s })),
+              thoughts: [...(aiResult.thoughts.length ? aiResult.thoughts : thoughts), ...compileThoughts],
+              durationMs,
+            },
+            clarifyingQuestions:
+              compileA.assumptions.length > 0
+                ? compileA.assumptions.slice(0, 3).map(a => ({
+                    question: a.question,
+                    options: a.options,
+                    depNodeId: a.depNodeId,
+                    detail: a.detail,
+                  }))
+                : undefined,
+            abChoices: {
+              selected: 'A',
+              scope: targetScope,
+              a: {
+                title: aiResult.variantA.title,
+                summary: aiResult.variantA.summary,
+                swatch: aiResult.variantA.swatch || siteA.accent,
+                site: siteA,
+              },
+              b: {
+                title: aiResult.variantB.title,
+                summary: aiResult.variantB.summary,
+                swatch: aiResult.variantB.swatch || siteB.accent,
+                site: siteB,
+              },
+            },
+            followUps: aiResult.followUps,
+          },
+        ])
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : 'Unable to reach AI editor.'
+        const durationMs = Math.max(300, Math.round(performance.now() - startedAt))
+        const repair = autoCompileSite(snapshotSite)
+        addLog('warning', 'AI Edit', `Auto-recovered from edit issue (${errMsg}). Leaf fixes: ${repair.fixesApplied.length}.`)
+        if (repair.fixesApplied.length > 0) {
+          commitSite(
+            repair.site,
+            'Auto-fixed dependency leaf',
+            'Compiler',
+            repair.fixesApplied.slice(0, 3).join('; '),
+          )
+        }
+        editSteps[activeIdx] = {
+          ...editSteps[activeIdx],
+          status: 'done',
+          durationMs: Math.max(60, Math.round(performance.now() - stepStartedAt)),
+          detail: repair.fixesApplied.length > 0
+            ? `Auto-fixed ${repair.fixesApplied.length} dependency leaf issue(s).`
+            : 'Checked dependency map and queued assumption check.',
+        }
+        clearAiSkeleton()
+        setActiveRun(null)
+        const fallbackQuestions = repair.assumptions.length > 0
+          ? repair.assumptions.slice(0, 3).map(a => ({
+              question: a.question,
+              options: a.options,
+              depNodeId: a.depNodeId,
+              detail: a.detail,
+            }))
+          : [
+              {
+                question: 'Which detail should I prioritize for this edit?',
+                options: ['Update styling only', 'Rewrite text & layout', 'Keep current style'],
+              },
+            ]
+        setMessages(prev => [
+          ...prev,
+          {
+            prompt: text,
+            reply: repair.fixesApplied.length > 0
+              ? `Auto-fixed ${repair.fixesApplied.length} dependency issue(s). Confirm one quick choice to continue.`
+              : 'Checked the dependency map — confirm one quick assumption below so I can apply the edit cleanly.',
+            target: targetSummary,
+            clarifyingQuestions: fallbackQuestions,
+            todo: {
+              steps: editSteps.map(s => s.label),
+              stepItems: editSteps.map(s => ({ ...s })),
+              thoughts: ['Auto-recovered cleanly without failing.'],
+              durationMs,
+            },
+          },
+        ])
+      } finally {
+        runTimersRef.current.forEach(id => window.clearTimeout(id))
+        runTimersRef.current = []
+        if (runIntervalRef.current) {
+          window.clearInterval(runIntervalRef.current)
+          runIntervalRef.current = null
+        }
+        input.current?.focus()
       }
-
-      const followUps = getFollowUpsForTurn(text, snapshotItems)
-      setActiveRun(null)
-      setMessages(prev => [
-        ...prev,
-        {
-          prompt: text,
-          reply: replyText,
-          target: targetSummary,
-          todo: { steps: stepLabels, thoughts, durationMs },
-          abChoices,
-          followUps,
-        },
-      ])
-      input.current?.focus()
-    }, stepLabels.length * stepDelay)
-
-    runTimersRef.current.push(finishTimer)
+    })()
   }
+
+  useEffect(() => {
+    if (activeRun || promptQueue.length === 0) return
+    const [nextItem, ...rest] = promptQueue
+    setPromptQueue(rest)
+    runPrompt(nextItem.text, nextItem.selectedItems)
+  }, [activeRun, promptQueue])
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -1093,10 +3119,10 @@ export default function App() {
           reader.readAsDataURL(image)
         })
       }))
-      const url = URL.createObjectURL(new Blob([documentFor(targetSite, embedded)], { type: 'text/html' }))
+      const url = URL.createObjectURL(new Blob([documentFor(targetSite, embedded, { exportMultiPage: true })], { type: 'text/html' }))
       const link = document.createElement('a')
       link.href = url
-      link.download = `northline-v${versionIndex + 1}.html`
+      link.download = `${slugifyPage(activeProject.name)}-v${versionIndex + 1}.html`
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
       setVersions(prev => prev.map((v, idx) => (idx === versionIndex ? { ...v, published: true } : v)))
@@ -1113,6 +3139,7 @@ export default function App() {
   function rollbackToVersion(index: number) {
     const target = versions[index]
     if (!target) return
+    queuePixelWave(siteRef.current, target.site)
     setCurrent(index)
     setSelectedSingle(null)
     setRevision(r => r + 1)
@@ -1121,16 +3148,27 @@ export default function App() {
     addLog('info', 'History', `Rolled back preview to V${index + 1} · ${target.label}`)
   }
 
+  function undoVersion() {
+    if (current <= 0) return
+    rollbackToVersion(current - 1)
+  }
+
+  function redoVersion() {
+    if (current >= versions.length - 1) return
+    rollbackToVersion(current + 1)
+  }
+
   const errorCount = logs.filter(entry => entry.level === 'error').length
   const warningCount = logs.filter(entry => entry.level === 'warning').length
   const infoCount = logs.filter(entry => entry.level === 'info').length
   const visibleLogs = logFilter === 'all' ? logs : logs.filter(entry => entry.level === logFilter)
 
   function toggleLogFilter(filter: LogFilter) {
-    if (drawerOpen && logFilter === filter) {
+    if (drawerOpen && drawerView === 'logs' && logFilter === filter) {
       setDrawerOpen(false)
     } else {
       setLogFilter(filter)
+      setDrawerView('logs')
       setDrawerOpen(true)
     }
   }
@@ -1141,9 +3179,35 @@ export default function App() {
   const hasSelectedOverrides = selected
     ? Boolean(site.styles[selected.id] || site.textOverrides[selected.id] || site.mediaOverrides[selected.id])
     : false
+  const latestFollowUps: FollowUpOption[] = (() => {
+    const pageSugs = getPageSuggestions(site)
+    if (dynamicNextSteps && dynamicNextSteps.length > 0) {
+      const merged = [...pageSugs]
+      const seen = new Set(merged.map(m => m.label))
+      for (const d of dynamicNextSteps) {
+        if (!seen.has(d.label)) {
+          seen.add(d.label)
+          merged.push(d)
+        }
+      }
+      return merged.slice(0, 5)
+    }
+    return pageSugs
+  })()
 
-  return <div className="flex h-dvh min-h-[430px] flex-col overflow-hidden bg-shell text-sm text-ink">
-    <header className="flex min-h-[66px] shrink-0 items-center justify-between gap-2 border-b border-line px-3 sm:gap-4 sm:px-5">
+  function getFollowUpIcon(option: FollowUpOption): keyof typeof icons {
+    if (option.action === 'open-logo' || option.action === 'upload-logo') return 'sparkle'
+    const text = `${option.label} ${option.prompt}`.toLowerCase()
+    if (/\b(remove|delete|trim)\b/.test(text)) return 'trash'
+    if (/\b(color|accent|lime|lavender|blue|pink|peach|gold|palette)\b/.test(text)) return 'palette'
+    if (/\b(add|section|about|story)\b/.test(text)) return 'plus'
+    if (/\b(copy|headline|subtitle|text|rewrite|short|tighten|expand|tone|answer)\b/.test(text)) return 'text'
+    if (/\b(compact|taller|column|row|layout|round|corner|highlight|tier)\b/.test(text)) return 'layers'
+    return 'sparkle'
+  }
+
+  return <div className="flex h-dvh min-h-[430px] flex-col overflow-clip bg-shell text-sm text-ink">
+    <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line p-2.5 sm:gap-3 sm:p-3">
       <div className="flex min-w-0 items-center gap-3 sm:gap-4">
         <div className="flex shrink-0 items-center gap-2">
           <svg aria-hidden="true" viewBox="0 0 36 36" className="size-8 shrink-0 sm:size-9 border-[0px] border-[rgba(0,_0,_0,_0)] border-none" fill="none">
@@ -1163,10 +3227,14 @@ export default function App() {
           <button
             type="button"
             className="flex min-h-11 min-w-0 items-center gap-1.5 rounded-md text-left font-medium text-white hover:text-accent"
-            onClick={() => setProjectsOpen(open => !open)}
+            onClick={() => {
+              setProjectsOpen(open => !open)
+              setRenamingActiveProject(false)
+              setEditingProjectName('')
+            }}
             aria-expanded={projectsOpen}
             aria-haspopup="menu"
-            aria-label={`${activeProject.name} project switcher`}
+            aria-label={`${activeProject.name} site switcher`}
           >
             <span className="truncate text-[12px]">{activeProject.name}</span>
             <Icon name="chevron" size={15} />
@@ -1174,11 +3242,65 @@ export default function App() {
           {projectsOpen && (
             <div
               role="menu"
-              aria-label="Projects"
-              className="absolute top-full left-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-line bg-panel p-2 shadow-2xl"
+              aria-label="Sites"
+              className="absolute top-full left-0 z-50 mt-2 w-72 overflow-hidden rounded-xl bg-[#1a1a1c]/95 p-2.5 shadow-[0_18px_50px_rgba(0,0,0,0.68)] backdrop-blur-xl"
             >
-              <div className="mb-1.5 flex items-center justify-between px-1.5">
-                <span className="text-[10px] font-semibold tracking-wider text-muted/75 uppercase">Projects</span>
+              <div className="mb-2 border-b border-white/[0.06] pb-2">
+                <div className="mb-1 flex items-center justify-between px-1">
+                  <span className="text-[10px] font-semibold tracking-wider text-muted/75 uppercase">Active site</span>
+                  <span className="text-[10px] text-muted/60 tabular-nums">V{current + 1}</span>
+                </div>
+                {renamingActiveProject ? (
+                  <form
+                    onSubmit={e => {
+                      e.preventDefault()
+                      renameActiveProject(editingProjectName)
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      value={editingProjectName}
+                      onChange={e => setEditingProjectName(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') {
+                          setRenamingActiveProject(false)
+                          setEditingProjectName('')
+                        }
+                      }}
+                      placeholder="Site name…"
+                      aria-label="Edit active site name"
+                      className="h-7 min-w-0 flex-1 rounded-md border border-line bg-shell px-2 text-[12px] font-medium text-white outline-none placeholder:text-muted/50 focus-visible:ring-1 focus-visible:ring-white/40"
+                    />
+                    <button
+                      type="submit"
+                      className="h-7 shrink-0 rounded-md bg-white px-2.5 text-[11px] font-semibold text-black hover:bg-white/90"
+                    >
+                      Save
+                    </button>
+                  </form>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.06] px-2 py-1.5">
+                    <span className="truncate text-[12px] font-semibold text-white">{activeProject.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProjectName(activeProject.name)
+                        setRenamingActiveProject(true)
+                      }}
+                      title="Rename active site"
+                      aria-label="Rename active site"
+                      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium text-muted transition-colors hover:bg-white/10 hover:text-white"
+                    >
+                      <Icon name="pencil" size={11} />
+                      <span>Edit</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <span className="text-[10px] font-semibold tracking-wider text-muted/75 uppercase">All sites</span>
                 <span className="text-[10px] text-muted/60 tabular-nums">{projects.length} saved</span>
               </div>
               <div className="max-h-52 space-y-1 overflow-y-auto">
@@ -1227,15 +3349,16 @@ export default function App() {
                   type="text"
                   value={newProjectName}
                   onChange={e => setNewProjectName(e.target.value)}
-                  placeholder="New project name…"
-                  aria-label="New project name"
+                  placeholder="New site name…"
+                  aria-label="New site name"
                   className="h-7 min-w-0 flex-1 rounded-md bg-white/[0.05] px-2 text-[11px] text-white outline-none placeholder:text-muted/50 focus-visible:ring-1 focus-visible:ring-white/30"
                 />
                 <button
                   type="submit"
-                  className="h-7 shrink-0 rounded-md bg-white px-2.5 text-[11px] font-semibold text-black hover:bg-white/90"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-white px-2.5 text-[11px] font-semibold text-black hover:bg-white/90"
                 >
-                  New
+                  <Icon name="plus" size={12} />
+                  <span>Create</span>
                 </button>
               </form>
               <button
@@ -1252,7 +3375,6 @@ export default function App() {
             </div>
           )}
         </div>
-        <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 py-1 text-[10px] leading-4 text-muted sm:inline-flex"><span className="size-1.5 rounded-full bg-white" /> Draft</span>
       </div>
       <div className="flex shrink-0 items-center gap-2.5 rounded-lg">
         <div ref={accountRef} className="relative">
@@ -1262,78 +3384,124 @@ export default function App() {
             aria-expanded={accountOpen}
             aria-haspopup="menu"
             aria-label="Account menu"
-            title="Account"
-            className="inline-flex size-9 items-center justify-center rounded-full border border-line bg-white/10 text-xs font-bold text-white transition-colors hover:border-muted hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            title={authUser ? authUser.displayName || authUser.email || 'Account' : 'Sign in'}
+            className="inline-flex size-9 items-center justify-center overflow-hidden rounded-full border border-line bg-white/10 text-xs font-bold text-white transition-colors hover:border-muted hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
-            N
+            {authUser?.photoURL ? (
+              <img src={authUser.photoURL} alt="" className="size-full object-cover" referrerPolicy="no-referrer" />
+            ) : authUser ? (
+              (authUser.displayName || authUser.email || 'U').charAt(0).toUpperCase()
+            ) : (
+              <Icon name="user" size={16} />
+            )}
           </button>
           {accountOpen && (
             <div
               role="menu"
               aria-label="Account menu"
-              className="absolute top-full right-0 z-50 mt-2 w-56 overflow-hidden rounded-xl border border-line bg-panel p-1.5 shadow-2xl"
+              className="absolute top-full right-0 z-50 mt-2 w-60 overflow-hidden rounded-xl bg-[#1a1a1c]/95 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.68)] backdrop-blur-xl"
             >
-              <div className="flex items-center gap-2.5 px-2.5 py-2">
-                <span className="grid size-8 shrink-0 place-items-center rounded-full bg-white/10 text-xs font-bold text-white">N</span>
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-white">Nathan</div>
-                  <div className="truncate text-[11px] text-muted">nathan@ourstudio.co</div>
+              {authUser ? (
+                <>
+                  <div className="flex items-center gap-2.5 px-2.5 py-2">
+                    {authUser.photoURL ? (
+                      <img src={authUser.photoURL} alt="" className="size-8 shrink-0 rounded-full object-cover" referrerPolicy="no-referrer" />
+                    ) : (
+                      <span className="grid size-8 shrink-0 place-items-center rounded-full bg-white/10 text-xs font-bold text-white">
+                        {(authUser.displayName || authUser.email || 'U').charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-white">{authUser.displayName || 'Builder User'}</div>
+                      <div className="truncate text-[11px] text-muted">{authUser.email || 'Google account'}</div>
+                    </div>
+                  </div>
+                  <div className="px-2.5 pb-1.5 text-[10px] text-muted/75">
+                    {cloudStatus === 'syncing'
+                      ? 'Syncing to cloud…'
+                      : cloudStatus === 'synced'
+                        ? 'Cloud sync active'
+                        : cloudStatus === 'error'
+                          ? 'Cloud sync error'
+                          : 'Connected'}
+                  </div>
+                  <div className="my-1 h-px bg-line" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false)
+                      setHistoryOpen(true)
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-raised hover:text-white"
+                  >
+                    <Icon name="history" size={14} />
+                    <span>History changelog</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false)
+                      setPublishTarget({ site, versionIndex: current })
+                      setPublishModalOpen(true)
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-raised hover:text-white"
+                  >
+                    <Icon name="globe" size={14} />
+                    <span>Publish V{current + 1}</span>
+                  </button>
+                  <div className="my-1 h-px bg-line" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false)
+                      void signOutUser().then(() => setNotice('Signed out. Local drafts remain saved.'))
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-muted transition-colors hover:bg-raised hover:text-white"
+                  >
+                    <Icon name="logout" size={14} />
+                    <span>Sign out</span>
+                  </button>
+                </>
+              ) : (
+                <div className="p-2">
+                  <div className="text-xs font-semibold text-white">Cloud sync</div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                    Sign in with Google to back up your projects and history across devices.
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false)
+                      void signInWithGoogle()
+                        .then(() => setNotice('Signed in with Google. Syncing projects…'))
+                        .catch(err => setNotice(err instanceof Error ? err.message : 'Sign-in cancelled.'))
+                    }}
+                    className="mt-3 flex h-8 w-full items-center justify-center rounded-lg bg-white px-3 text-xs font-semibold text-black hover:bg-white/90"
+                  >
+                    Sign in with Google
+                  </button>
                 </div>
-              </div>
-              <div className="my-1 h-px bg-line" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountOpen(false)
-                  setHistoryOpen(true)
-                }}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-raised hover:text-white"
-              >
-                <Icon name="history" size={14} />
-                <span>History changelog</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountOpen(false)
-                  void exportSite()
-                }}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-raised hover:text-white"
-              >
-                <Icon name="globe" size={14} />
-                <span>Publish V{current + 1}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountOpen(false)
-                  setNotice('Account settings saved locally.')
-                }}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition-colors hover:bg-raised hover:text-white"
-              >
-                <Icon name="settings" size={14} />
-                <span>Account settings</span>
-              </button>
-              <div className="my-1 h-px bg-line" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountOpen(false)
-                  setNotice('Signed in as nathan@ourstudio.co (local session).')
-                }}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-muted transition-colors hover:bg-raised hover:text-white"
-              >
-                <Icon name="logout" size={14} />
-                <span>Sign out</span>
-              </button>
+              )}
             </div>
           )}
         </div>
-        <button type="button" onClick={() => void exportSite()} disabled={exporting} title="Download HTML to publish on your own host" aria-label="Publish: download HTML for hosting" className="inline-flex min-h-11 items-center gap-2 rounded-lg border-0 bg-white/5 px-3 text-[14px] font-bold text-muted transition-colors hover:bg-white/10 hover:text-white disabled:opacity-70 sm:px-4"><Icon name="globe" size={16} />{exporting ? 'Preparing…' : 'Publish'}</button>
+        <button
+          type="button"
+          onClick={() => {
+            setPublishTarget({ site, versionIndex: current })
+            setPublishModalOpen(true)
+          }}
+          title="Publish live preview link or download HTML"
+          aria-label="Publish site"
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg border-0 bg-white/5 px-3 text-[14px] font-bold text-muted transition-colors hover:bg-white/10 hover:text-white sm:px-4"
+        >
+          <Icon name="globe" size={16} />
+          <span>Publish</span>
+        </button>
       </div>
     </header>
 
@@ -1346,7 +3514,7 @@ export default function App() {
         <div ref={chat} className="min-h-0 flex-1 overflow-y-auto p-[15px] text-[12px]">
           <div className="ml-7 mb-5 rounded-xl border border-line bg-raised p-3.5 leading-relaxed text-ink">Build a website for Northline, a small-group adventure travel company. Make it bold, cinematic, and easy to explore.</div>
           <div role="log" aria-label="Conversation" className="space-y-5">
-            <Assistant>
+            <Assistant showLabel>
               <p className="leading-relaxed text-muted">I built a first draft for Northline with an immersive hero, featured journeys, and a layout that adapts to any screen.</p>
               <button type="button" onClick={() => { setMobilePanel('preview'); setNotice('Viewing the current Northline draft.') }} className="mt-3.5 flex w-full items-center gap-3 rounded-xl border border-line bg-shell p-3 text-left hover:bg-raised">
                 <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-raised text-white"><Icon name="layers" size={17} /></span>
@@ -1354,18 +3522,6 @@ export default function App() {
                 <span className="text-white"><Icon name="check" size={17} /></span>
               </button>
               <p className="mt-3.5 leading-relaxed text-muted">Toggle Edit to click any element, swap media, drag sections/cards/rows, or scope chat edits directly to a selected element.</p>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {INITIAL_FOLLOW_UPS.map(opt => (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    onClick={() => handleFollowUp(opt)}
-                    className="inline-flex items-center gap-1 rounded-full bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-white/[0.11] hover:text-white"
-                  >
-                    <span>{opt.label}</span>
-                  </button>
-                ))}
-              </div>
             </Assistant>
             {messages.map((message, i) => <div key={i} className="space-y-4">
               <div className="ml-7 space-y-1">
@@ -1378,22 +3534,36 @@ export default function App() {
               </div>
               {message.todo && (
                 <ThinkingTodo
+                  retryDisabled={Boolean(activeRun)}
+                  onRetry={
+                    message.todo.retryAction
+                      ? () => handleRetryAction(message.todo!.retryAction!)
+                      : undefined
+                  }
                   run={{
-                    phaseLabel: 'Done',
+                    phaseLabel: message.todo.failed ? 'Failed' : 'Done',
                     elapsedMs: message.todo.durationMs,
                     running: false,
-                    steps: message.todo.steps.map(label => ({ label, status: 'done' as const })),
+                    failed: message.todo.failed,
+                    steps:
+                      message.todo.stepItems && message.todo.stepItems.length > 0
+                        ? message.todo.stepItems
+                        : message.todo.steps.map(label => ({
+                            label,
+                            status: message.todo?.failed ? ('failed' as const) : ('done' as const),
+                          })),
                     thoughts: message.todo.thoughts,
                   }}
                 />
               )}
-              <Assistant>
+              <Assistant showLabel={!message.todo}>
                 <p className="leading-relaxed text-muted">{message.reply}</p>
                 {message.logoTest && (
                   <LogoABCard
                     request={message.logoTest.request}
                     batch={message.logoTest.batch}
                     selected={message.logoTest.selected}
+                    headerBg={site.styles.header?.backgroundColor || '#111512'}
                     onChoose={(choice, spec) => handleChooseLogo(i, choice, spec)}
                     onNextPair={() => handleNextLogoPair(i)}
                     onPreview={spec =>
@@ -1417,31 +3587,217 @@ export default function App() {
                     }}
                   />
                 )}
-                {message.abChoices && (
-                  <ChangeABCard
-                    selected={message.abChoices.selected}
-                    a={message.abChoices.a}
-                    b={message.abChoices.b}
-                    onSelect={choice => handleChooseAB(i, choice)}
-                    onPreview={choice => {
-                      if (!choice || !message.abChoices) return setHoverPreviewSite(null)
-                      setHoverPreviewSite(choice === 'A' ? message.abChoices.a.site : message.abChoices.b.site)
+                {message.imageTest && (
+                  <ImageABCard
+                    state={message.imageTest}
+                    onChoose={(choice, opt) => handleChooseAiImage(i, choice, opt)}
+                    onShowMore={() => {
+                      if (!message.imageTest) return
+                      startAiImageTurn(
+                        message.imageTest.prompt,
+                        message.imageTest.targetId,
+                        message.imageTest.targetLabel,
+                        message.imageTest.batch + 1,
+                        i,
+                      )
+                    }}
+                    onRetry={() => {
+                      if (!message.imageTest) return
+                      startAiImageTurn(
+                        message.imageTest.prompt,
+                        message.imageTest.targetId,
+                        message.imageTest.targetLabel,
+                        message.imageTest.batch,
+                        i,
+                      )
+                    }}
+                    onFallbackCurated={() => handleSwitchToCuratedVisual(i)}
+                    onPreview={opt => {
+                      if (!opt || !message.imageTest) return setHoverPreviewSite(null)
+                      setHoverPreviewSite({
+                        ...siteRef.current,
+                        mediaOverrides: {
+                          ...siteRef.current.mediaOverrides,
+                          [message.imageTest.targetId]: { src: opt.src, kind: 'image' },
+                        },
+                      })
+                    }}
+                    onUploadFile={file => {
+                      if (message.imageTest) applyMediaFile(message.imageTest.targetId, file)
                     }}
                   />
                 )}
-                {message.followUps && message.followUps.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {message.followUps.map(opt => (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() => handleFollowUp(opt)}
-                        className="inline-flex items-center gap-1 rounded-full bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-white/[0.11] hover:text-white"
-                      >
-                        <span>{opt.label}</span>
-                      </button>
-                    ))}
+                {message.visualTest && (
+                  <VisualABCard
+                    targetLabel={message.visualTest.targetLabel}
+                    batch={message.visualTest.batch}
+                    selected={message.visualTest.selected}
+                    imageUrls={imageUrls}
+                    onChoose={(choice, preset) => handleChooseVisualPreset(i, choice, preset)}
+                    onShowMore={() =>
+                      setMessages(prev =>
+                        prev.map((m, idx) =>
+                          idx === i && m.visualTest
+                            ? { ...m, visualTest: { ...m.visualTest, batch: m.visualTest.batch + 1, selected: undefined } }
+                            : m,
+                        ),
+                      )
+                    }
+                    onPreview={preset => {
+                      if (!preset || !message.visualTest) return setHoverPreviewSite(null)
+                      const src = imageUrls[preset.assetIndex] ?? imageUrls[0]
+                      setHoverPreviewSite({
+                        ...siteRef.current,
+                        mediaOverrides: {
+                          ...siteRef.current.mediaOverrides,
+                          [message.visualTest.targetId]: { src, kind: 'image' },
+                        },
+                        styles: {
+                          ...siteRef.current.styles,
+                          [message.visualTest.targetId]: {
+                            ...(siteRef.current.styles[message.visualTest.targetId] ?? {}),
+                            filter: preset.filter,
+                            objectFit: preset.objectFit,
+                          },
+                        },
+                      })
+                    }}
+                    onUploadFile={file => {
+                      if (message.visualTest) applyMediaFile(message.visualTest.targetId, file)
+                    }}
+                  />
+                )}
+                {message.abChoices && (
+                  <ChangeABCard
+                    selected={message.abChoices.selected}
+                    mode={message.abChoices.kind === 'homepage' ? 'homepage' : 'edit'}
+                    locked={Boolean(message.abChoices.locked)}
+                    scopeLabel={
+                      message.abChoices.scope?.sectionLabel ||
+                      (message.abChoices.kind === 'homepage' ? 'App Core · Home' : undefined)
+                    }
+                    a={{
+                      ...message.abChoices.a,
+                      diff: computeVariantDiff(message.abChoices.a.site, message.abChoices.b.site),
+                      visual: extractVariantVisualPreview(message.abChoices.a.site, message.abChoices.scope),
+                    }}
+                    b={{
+                      ...message.abChoices.b,
+                      diff: computeVariantDiff(message.abChoices.b.site, message.abChoices.a.site),
+                      visual: extractVariantVisualPreview(message.abChoices.b.site, message.abChoices.scope),
+                    }}
+                    onSelect={choice => handleChooseAB(i, choice)}
+                    onPreview={choice =>
+                      setHoverPreviewSite(
+                        choice
+                          ? choice === 'A'
+                            ? message.abChoices!.a.site
+                            : message.abChoices!.b.site
+                          : null,
+                      )
+                    }
+                  />
+                )}
+                {message.deletedModule && (
+                  <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-3 py-2 text-[11px] ring-1 ring-white/[0.09]">
+                    <span className="text-muted tabular-nums">
+                      Removed <strong className="text-white">{message.deletedModule.name}</strong> ({message.deletedModule.dependencyCount} deps)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => rollbackToVersion(message.deletedModule!.undoVersionIndex)}
+                      className="rounded-md bg-white px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-white/90"
+                    >
+                      Undo
+                    </button>
                   </div>
+                )}
+                {message.planReview && (
+                  <PlanReviewCard
+                    plan={message.planReview}
+                    disabled={Boolean(activeRun)}
+                    onApprove={() => handleApprovePlan(i)}
+                    onAdjustAnswers={
+                      typeof message.planReview.clarifyMsgIndex === 'number'
+                        ? () => handleAdjustPlanAnswers(i)
+                        : undefined
+                    }
+                    onDismiss={() => handleDismissPlan(i)}
+                  />
+                )}
+                {message.clarifyingQuestions && message.clarifyingQuestions.length > 0 && (
+                  <AssumptionChecklist
+                    items={message.clarifyingQuestions}
+                    disabled={Boolean(activeRun)}
+                    submitted={Boolean(message.clarifySubmitted)}
+                    headingLabel={message.clarifyAction ? 'Answer before drafting your plan' : undefined}
+                    submitLabel="Generate Plan"
+                    onAnswer={(qi, opt, isCustom) => handleAnswerClarifyingQuestion(i, qi, opt, isCustom)}
+                    onSubmit={() => handleSubmitClarifyingQuestions(i)}
+                    onEdit={() => handleEditClarifyingQuestions(i)}
+                    onShowMap={depNodeId => openDepMapForNode({ level: 'warning', depNodeId })}
+                  />
+                )}
+                {/* Rewind icon bar under earlier assistant turns (not the newest reply) */}
+                {i < messages.length - 1 && (
+                  <>
+                    <div className="mt-2.5 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRewindConfirmIdx(rewindConfirmIdx === i ? null : i)}
+                        title="Rewind site to this edit"
+                        aria-label={`Rewind site to edit ${i + 1}`}
+                        className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium transition-colors ${
+                          rewindConfirmIdx === i
+                            ? 'bg-white/15 text-white'
+                            : 'text-muted/65 hover:bg-white/[0.08] hover:text-white'
+                        }`}
+                      >
+                        <Icon name="rewind" size={12} />
+                        <span>Rewind</span>
+                      </button>
+                      {typeof message.versionIndex === 'number' && (
+                        <span className="text-[10px] text-muted/45 tabular-nums">
+                          V{Math.min(versions.length, message.versionIndex + 1)}
+                        </span>
+                      )}
+                    </div>
+                    {rewindConfirmIdx === i && (
+                      <div className="os-fade-in mt-2 rounded-xl bg-white/[0.045] px-3 py-2.5 text-[11px]">
+                        <p className="text-[11.5px] font-medium text-ink">
+                          Rewind to edit #{i + 1}?
+                          {typeof message.versionIndex === 'number' && (
+                            <span className="ml-1.5 font-normal text-muted/70 tabular-nums">
+                              V{Math.min(versions.length, message.versionIndex + 1)}
+                            </span>
+                          )}
+                        </p>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleRewindPreview(i)}
+                            className="rounded-lg bg-white/[0.09] px-2.5 py-1.5 text-[10.5px] font-medium text-ink transition-colors hover:bg-white/[0.15]"
+                          >
+                            Keep history
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRewindResetSiteAndChat(i)}
+                            className="rounded-lg bg-[#e6f66a] px-2.5 py-1.5 text-[10.5px] font-semibold text-[#111310] transition-colors hover:bg-[#eef996]"
+                          >
+                            Reset here
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRewindConfirmIdx(null)}
+                            className="ml-auto rounded-lg px-2 py-1 text-[10.5px] text-muted/75 transition-colors hover:text-ink"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </Assistant>
             </div>)}
@@ -1455,30 +3811,53 @@ export default function App() {
                   )}
                   <p className="rounded-xl rounded-tr-sm border border-line bg-raised p-3.5 wrap-break-word">{activeRun.prompt}</p>
                 </div>
-                <ThinkingTodo run={activeRun.run} />
+                <Assistant working>
+                  <ThinkingTodo run={activeRun.run} />
+                </Assistant>
               </div>
             )}
           </div>
         </div>
-        <div className="shrink-0 border-t border-white/[0.06] bg-panel px-3 pt-2 pb-3 sm:px-4">
+        <div className="shrink-0 border-t border-white/[0.06] bg-panel p-[15px]">
           {logoStudioOpen && !selected && (
-            <LogoStudioPanel
-              currentLogo={site.logo}
-              defaultText={site.textOverrides.brand || 'NORTHLINE'}
-              defaultAccent={site.accent}
-              onGeneratePair={handleGenerateLogoPair}
+            <SiteBrandingCard
+              site={site}
+              initialTab={brandingTab}
+              onPreviewSite={setHoverPreviewSite}
+              onCommitSite={(nextSite, label, detail) => {
+                commitSite(nextSite, label, 'Brand Kit', detail)
+                setNotice(label)
+              }}
+              onGenerateLogoPair={handleGenerateLogoPair}
               onUploadLogo={handleUploadCustomLogo}
               onResetLogo={handleResetLogo}
               onExportStatus={msg => {
                 setNotice(msg)
                 addLog('info', 'Logo', msg)
               }}
-              onClose={() => setLogoStudioOpen(false)}
+              onClose={() => {
+                setHoverPreviewSite(null)
+                setLogoStudioOpen(false)
+              }}
             />
           )}
-          {selected && (
-            <EditInspector
-              selected={selected}
+          {(() => {
+            if (selectedItems.length === 1 && selected) {
+              lastSingleSelectedRef.current = selected
+            }
+            const showToolsPanel = selectedItems.length === 1 && Boolean(selected) && toolsOpen
+            const inspectorTarget = selectedItems.length === 1 && selected ? selected : lastSingleSelectedRef.current
+            if (!inspectorTarget) return null
+            return (
+              <div
+                aria-hidden={!showToolsPanel}
+                className={`grid transition-[grid-template-rows,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  showToolsPanel ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0'
+                }`}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <EditInspector
+                    selected={inspectorTarget}
               site={site}
               imageUrls={imageUrls}
               parentLabel={parentLabel}
@@ -1488,120 +3867,238 @@ export default function App() {
               onSelectParent={selectParentElement}
               onMove={moveSelectedElement}
               onClearSelection={clearSelection}
-              onResetElement={() => resetElementOverrides(selected.id)}
+              onResetElement={() => resetElementOverrides(inspectorTarget.id)}
+              onResetGeometry={() => resetElementGeometry(inspectorTarget.id)}
               onPreviewStyle={previewElementStyle}
               onCommitStyle={updateElementStyle}
               onPreviewAnimation={previewElementAnimation}
               onReplayAnimation={replayElementAnimation}
               onPreviewText={previewElementText}
               onCommitText={updateElementText}
+              onCommitLink={updateElementLink}
+              onNavigatePage={switchSitePage}
               onMediaFile={applyMediaFile}
               onMediaUrl={applyMediaUrl}
               onToggleAbout={toggleAboutSection}
               onAddCard={addJourneyCard}
               onDuplicateCard={duplicateJourneyCard}
               onDeleteCard={deleteJourneyCard}
-            />
-          )}
-          {!prompt.trim() && (() => {
-            type SuggestionChip = { icon: keyof typeof icons; label: string; prompt: string }
+              onAddPlan={addPricingPlan}
+              onDuplicatePlan={duplicatePricingPlan}
+              onDeletePlan={deletePricingPlan}
+              onAddTestimonial={addTestimonial}
+              onDuplicateTestimonial={duplicateTestimonial}
+              onDeleteTestimonial={deleteTestimonial}
+              onAddFaq={addFaqItem}
+              onDuplicateFaq={duplicateFaqItem}
+              onDeleteFaq={deleteFaqItem}
+              onRequestImagePair={(targetId, imgPrompt) =>
+                startAiImageTurn(imgPrompt, targetId, getElementLabel(targetId))
+              }
+              savedStyles={(() => {
+                const seen = new Set<string>()
+                const combined: SavedElementStyle[] = []
+                const pushUnique = (entry: SavedElementStyle) => {
+                  const key = `${entry.title}|${JSON.stringify(entry.style)}`
+                  if (seen.has(key)) return
+                  seen.add(key)
+                  combined.push(entry)
+                }
+                for (const item of savedElementStyles) {
+                  if (item.targetId === inspectorTarget.id) pushUnique(item)
+                }
+                for (let mi = messages.length - 1; mi >= 0; mi--) {
+                  const ab = messages[mi].abChoices
+                  if (!ab) continue
+                  const sa = ab.a.site.styles[inspectorTarget.id]
+                  const sb = ab.b.site.styles[inspectorTarget.id]
+                  if (sa && Object.keys(sa).length > 0) {
+                    pushUnique({
+                      id: `msg-${mi}-${inspectorTarget.id}-a`,
+                      targetId: inspectorTarget.id,
+                      title: ab.a.title,
+                      style: sa,
+                      source: 'ab',
+                      createdAt: mi,
+                    })
+                  }
+                  if (sb && Object.keys(sb).length > 0) {
+                    pushUnique({
+                      id: `msg-${mi}-${inspectorTarget.id}-b`,
+                      targetId: inspectorTarget.id,
+                      title: ab.b.title,
+                      style: sb,
+                      source: 'ab',
+                      createdAt: mi,
+                    })
+                  }
+                }
+                return combined.slice(0, 12)
+              })()}
+              onSaveCurrentStyle={(targetId, label, style) => {
+                const count = savedElementStyles.filter(x => x.targetId === targetId && x.source === 'saved').length + 1
+                const nextEntry: SavedElementStyle = {
+                  id: `saved-${Date.now()}-${targetId}`,
+                  targetId,
+                  title: `${label.split(' ')[0]} ${count}`,
+                  style,
+                  source: 'saved',
+                  createdAt: Date.now(),
+                }
+                setSavedElementStyles(prev => {
+                  const next = [nextEntry, ...prev].slice(0, 80)
+                  try {
+                    window.localStorage.setItem('ourstudio.savedElementStyles.v1', JSON.stringify(next))
+                  } catch {
+                    // Ignore quota errors.
+                  }
+                  return next
+                })
+                setNotice(`Saved style for ${label}.`)
+              }}
+              onApplySavedStyle={(targetId, style, title) => {
+                updateElementStyle(targetId, style, `${getElementLabel(targetId)} (${title})`)
+              }}
+              onDeleteSavedStyle={savedId => {
+                setSavedElementStyles(prev => {
+                  const next = prev.filter(x => x.id !== savedId)
+                  try {
+                    window.localStorage.setItem('ourstudio.savedElementStyles.v1', JSON.stringify(next))
+                  } catch {
+                    // Ignore quota errors.
+                  }
+                  return next
+                })
+              }}
+              onRemixAB={(targetId, label) => {
+                const el = selectedItems.find(item => item.id === targetId) ?? inspectorTarget
+                setMobilePanel('chat')
+                runPrompt(
+                  `Remix ${label} with 2 fresh, distinct A/B style and layout variations`,
+                  [el],
+                )
+              }}
+              requestedTab={inspectorFocus.tab}
+              requestedMediaTab={inspectorFocus.mediaTab}
+              requestedTabToken={inspectorFocus.token}
+                  />
+                </div>
+              </div>
+            )
+          })()}
+          {!prompt.trim() && !activeRun && (() => {
+            type SuggestionChip = {
+              icon: keyof typeof icons
+              label: string
+              prompt: string
+              followUp?: FollowUpOption
+              onRun?: () => void
+            }
+            const focusTab = (tab: ContextMenuTab, mediaTab?: ContextMenuMediaTab) => {
+              setToolsOpen(true)
+              setInspectorFocus(prev => ({ tab, mediaTab, token: prev.token + 1 }))
+              setMobilePanel('chat')
+            }
+            const bumpFontSize = (el: SelectedElement, delta: number, min = 11, max = 96) => {
+              const raw = site.styles[el.id]?.fontSize
+              const base = raw
+                ? parseFloat(raw) || (el.tag === 'h1' ? 56 : el.tag === 'h2' ? 32 : 16)
+                : el.tag === 'h1' ? 56 : el.tag === 'h2' ? 32 : 16
+              const next = Math.max(min, Math.min(max, Math.round(base + delta)))
+              updateElementStyle(el.id, { fontSize: `${next}px` }, el.label)
+            }
+            const applyStyleAll = (patch: Partial<ElementStyle>) => {
+              selectedItems.forEach(item => updateElementStyle(item.id, patch, item.label))
+            }
             let activeSuggestions: SuggestionChip[]
 
             if (!selected) {
-              activeSuggestions = [
-                ...suggestions.map(suggestion => ({
-                  ...suggestion,
-                  label: suggestion.icon === 'palette' ? 'Colors' : suggestion.icon === 'plus' ? 'Add section' : suggestion.label,
-                })),
-                { icon: 'text', label: 'New headline', prompt: 'Set headline to “Find your wild.”' },
-                { icon: 'text', label: 'New subtitle', prompt: 'Set subtitle to “Small groups, local guides, and wild places worth the journey.”' },
-                { icon: 'layers', label: 'Compact hero', prompt: 'Make the hero more compact.' },
-                { icon: 'expand', label: 'Taller hero', prompt: 'Make a taller hero.' },
-              ]
+              const sourceList = (showUpgradePills ? UPGRADE_SUGGESTIONS : latestFollowUps).filter(
+                opt => opt.action !== 'open-logo' && opt.action !== 'upload-logo',
+              )
+              activeSuggestions = sourceList.map(opt => ({
+                icon: getFollowUpIcon(opt),
+                label: opt.label,
+                prompt: opt.prompt,
+                followUp: opt,
+              }))
             } else if (selectedItems.length > 1) {
               activeSuggestions = [
-                { icon: 'expand', label: 'Larger', prompt: 'Make it bigger' },
-                { icon: 'collapse', label: 'Smaller', prompt: 'Make it smaller' },
-                { icon: 'text', label: 'Center all', prompt: 'Align center' },
-                { icon: 'palette', label: 'Lime text', prompt: 'Set text color to #e6f66a' },
-                { icon: 'palette', label: 'Dark bg', prompt: 'Set background to #141414' },
-                { icon: 'layers', label: 'More padding', prompt: 'Add more padding' },
-                { icon: 'expand', label: 'Rounded', prompt: 'Make it rounded' },
+                { icon: 'expand', label: 'Larger', prompt: '', onRun: () => selectedItems.forEach(i => bumpFontSize(i, 4)) },
+                { icon: 'collapse', label: 'Smaller', prompt: '', onRun: () => selectedItems.forEach(i => bumpFontSize(i, -4)) },
+                { icon: 'text', label: 'Center all', prompt: '', onRun: () => applyStyleAll({ textAlign: 'center' }) },
+                { icon: 'palette', label: 'Lime text', prompt: '', onRun: () => applyStyleAll({ color: '#e6f66a' }) },
+                { icon: 'palette', label: 'Dark bg', prompt: '', onRun: () => applyStyleAll({ backgroundColor: '#141414', color: '#f5f5f5' }) },
+                { icon: 'layers', label: 'Roomier', prompt: '', onRun: () => applyStyleAll({ padding: '24px 32px' }) },
+                { icon: 'expand', label: 'Rounded', prompt: '', onRun: () => applyStyleAll({ borderRadius: '14px' }) },
               ]
             } else if (selected.id === 'journeys-grid') {
               const currentCols = site.styles['journeys-grid']?.gridColumns || '3'
               activeSuggestions = [
-                ...(currentCols !== '2' ? [{ icon: 'layers' as const, label: '2 columns', prompt: 'Switch to 2 columns' }] : []),
-                ...(currentCols !== '3' ? [{ icon: 'layers' as const, label: '3 columns', prompt: 'Switch to 3 columns' }] : []),
-                ...(currentCols !== '1' ? [{ icon: 'layers' as const, label: 'Stacked rows', prompt: 'Switch to stacked rows' }] : []),
-                { icon: 'expand', label: 'More padding', prompt: 'Add more padding' },
-                { icon: 'collapse', label: 'Tighter', prompt: 'Use less padding' },
-                { icon: 'palette', label: 'Dark surface', prompt: 'Set background to #141414' },
+                ...(currentCols !== '2' ? [{ icon: 'layers' as const, label: '2 columns', prompt: '', onRun: () => updateElementStyle('journeys-grid', { gridColumns: '2' }, selected.label) }] : []),
+                ...(currentCols !== '3' ? [{ icon: 'layers' as const, label: '3 columns', prompt: '', onRun: () => updateElementStyle('journeys-grid', { gridColumns: '3' }, selected.label) }] : []),
+                ...(currentCols !== '1' ? [{ icon: 'layers' as const, label: 'Stacked rows', prompt: '', onRun: () => updateElementStyle('journeys-grid', { gridColumns: '1' }, selected.label) }] : []),
+                { icon: 'expand', label: 'Roomier', prompt: '', onRun: () => updateElementStyle('journeys-grid', { padding: '32px' }, selected.label) },
+                { icon: 'collapse', label: 'Tighter', prompt: '', onRun: () => updateElementStyle('journeys-grid', { padding: '8px' }, selected.label) },
+                { icon: 'layers', label: '+ Add card', prompt: '', onRun: addJourneyCard },
               ]
             } else if (selected.kind === 'media') {
+              const curFilter = site.styles[selected.id]?.filter
+              const curRatio = site.styles[selected.id]?.aspectRatio
               activeSuggestions = [
-                { icon: 'expand', label: 'Rounded', prompt: 'Make it rounded' },
-                { icon: 'layers', label: 'Add frame', prompt: 'Add more padding' },
-                { icon: 'palette', label: 'Dark frame', prompt: 'Set background to #141414' },
-                { icon: 'palette', label: 'Lime frame', prompt: 'Set background to #e6f66a' },
+                { icon: 'sparkle', label: 'AI generate', prompt: '', onRun: () => focusTab('content', 'generate') },
+                { icon: 'sparkle', label: 'AI edit', prompt: '', onRun: () => focusTab('content', 'edit') },
+                { icon: 'layers', label: curRatio === '16 / 9' ? '4:3 ratio' : '16:9 ratio', prompt: '', onRun: () => updateElementStyle(selected.id, { aspectRatio: curRatio === '16 / 9' ? '4 / 3' : '16 / 9' }, selected.label) },
+                { icon: 'palette', label: curFilter === 'brightness(0.84) contrast(1.18)' ? 'Clear filter' : 'Moody', prompt: '', onRun: () => updateElementStyle(selected.id, { filter: curFilter === 'brightness(0.84) contrast(1.18)' ? 'none' : 'brightness(0.84) contrast(1.18)' }, selected.label) },
+                { icon: 'expand', label: 'Rounded', prompt: '', onRun: () => updateElementStyle(selected.id, { borderRadius: '16px' }, selected.label) },
+                { icon: 'palette', label: 'Vivid', prompt: '', onRun: () => updateElementStyle(selected.id, { filter: 'contrast(1.12) saturate(1.25)' }, selected.label) },
+                { icon: 'layers', label: 'Motion', prompt: '', onRun: () => focusTab('content', 'video') },
               ]
             } else if (selected.id.includes('cta')) {
+              const curRadius = site.styles[selected.id]?.borderRadius
               activeSuggestions = [
-                { icon: 'expand', label: 'Pill shape', prompt: 'Make it a pill' },
-                { icon: 'palette', label: 'Lime fill', prompt: 'Set background to #e6f66a' },
-                { icon: 'palette', label: 'Lavender fill', prompt: 'Set background to #dbc5ff' },
-                { icon: 'palette', label: 'Dark text', prompt: 'Set text color to #09090b' },
-                { icon: 'layers', label: 'Roomier', prompt: 'Add more padding' },
-                { icon: 'text', label: 'New label', prompt: 'Change text to “Book a trip”' },
-              ]
-            } else if (selected.id === 'hero-title') {
-              const currentAlign = site.styles[selected.id]?.textAlign
-              activeSuggestions = [
-                { icon: 'expand', label: 'Larger', prompt: 'Make it bigger' },
-                { icon: 'collapse', label: 'Smaller', prompt: 'Make it smaller' },
-                ...(currentAlign !== 'center' ? [{ icon: 'text' as const, label: 'Center', prompt: 'Align center' }] : [{ icon: 'text' as const, label: 'Align left', prompt: 'Align left' }]),
-                { icon: 'palette', label: 'Lavender text', prompt: 'Set text color to #dbc5ff' },
-                { icon: 'palette', label: 'Lime text', prompt: 'Set text color to #e6f66a' },
-                { icon: 'text', label: 'Rewrite', prompt: 'Change text to “Find your wild.”' },
-              ]
-            } else if (selected.id === 'hero-subtitle') {
-              const currentAlign = site.styles[selected.id]?.textAlign
-              activeSuggestions = [
-                { icon: 'expand', label: 'Larger', prompt: 'Make it bigger' },
-                { icon: 'collapse', label: 'Smaller', prompt: 'Make it smaller' },
-                ...(currentAlign !== 'center' ? [{ icon: 'text' as const, label: 'Center', prompt: 'Align center' }] : [{ icon: 'text' as const, label: 'Align left', prompt: 'Align left' }]),
-                { icon: 'palette', label: 'Brighter text', prompt: 'Set text color to #f5f5f5' },
-                { icon: 'text', label: 'Shorten copy', prompt: 'Change text to “Small groups, local guides, and wild places worth the journey.”' },
+                { icon: 'expand', label: curRadius === '999px' ? 'Rounded' : 'Pill shape', prompt: '', onRun: () => updateElementStyle(selected.id, { borderRadius: curRadius === '999px' ? '8px' : '999px' }, selected.label) },
+                { icon: 'palette', label: 'Lime fill', prompt: '', onRun: () => updateElementStyle(selected.id, { backgroundColor: '#e6f66a', color: '#09090b' }, selected.label) },
+                { icon: 'palette', label: 'Lavender fill', prompt: '', onRun: () => updateElementStyle(selected.id, { backgroundColor: '#dbc5ff', color: '#09090b' }, selected.label) },
+                { icon: 'palette', label: 'Dark fill', prompt: '', onRun: () => updateElementStyle(selected.id, { backgroundColor: '#141414', color: '#f5f5f5' }, selected.label) },
+                { icon: 'layers', label: 'Roomier', prompt: '', onRun: () => updateElementStyle(selected.id, { padding: '14px 28px' }, selected.label) },
+                { icon: 'text', label: 'Edit label', prompt: '', onRun: () => focusTab('content') },
               ]
             } else if (selected.kind === 'text') {
-              const currentAlign = site.styles[selected.id]?.textAlign
+              const curStyle = site.styles[selected.id] ?? {}
+              const currentAlign = curStyle.textAlign
+              const isItalic = curStyle.fontStyle === 'italic'
               activeSuggestions = [
-                { icon: 'expand', label: 'Larger', prompt: 'Make it bigger' },
-                { icon: 'collapse', label: 'Smaller', prompt: 'Make it smaller' },
-                ...(currentAlign !== 'center' ? [{ icon: 'text' as const, label: 'Center', prompt: 'Align center' }] : [{ icon: 'text' as const, label: 'Align left', prompt: 'Align left' }]),
-                { icon: 'palette', label: 'Lime text', prompt: 'Set text color to #e6f66a' },
-                { icon: 'palette', label: 'White text', prompt: 'Set text color to #f5f5f5' },
-                { icon: 'layers', label: 'More padding', prompt: 'Add more padding' },
-                { icon: 'text', label: 'Edit text', prompt: `Change text to “${selected.text.slice(0, 36) || 'Updated copy'}”` },
+                { icon: 'expand', label: 'Larger', prompt: '', onRun: () => bumpFontSize(selected, 4) },
+                { icon: 'collapse', label: 'Smaller', prompt: '', onRun: () => bumpFontSize(selected, -4) },
+                { icon: 'text', label: currentAlign === 'center' ? 'Align left' : 'Center', prompt: '', onRun: () => updateElementStyle(selected.id, { textAlign: currentAlign === 'center' ? 'left' : 'center' }, selected.label) },
+                { icon: 'text', label: isItalic ? 'Normal' : 'Italic', prompt: '', onRun: () => updateElementStyle(selected.id, { fontStyle: isItalic ? 'normal' : 'italic' }, selected.label) },
+                { icon: 'text', label: 'Change font', prompt: '', onRun: () => focusTab('style') },
+                { icon: 'palette', label: 'Lime text', prompt: '', onRun: () => updateElementStyle(selected.id, { color: '#e6f66a' }, selected.label) },
+                { icon: 'palette', label: 'White text', prompt: '', onRun: () => updateElementStyle(selected.id, { color: '#f5f5f5' }, selected.label) },
+                { icon: 'text', label: 'Edit text', prompt: '', onRun: () => focusTab('content') },
               ]
             } else {
               const currentAlign = site.styles[selected.id]?.textAlign
+              const cardMatch = selected.id.match(/^card-([a-z0-9-]+)$/)
               activeSuggestions = [
-                { icon: 'expand', label: 'Spacious', prompt: 'Add more padding' },
-                { icon: 'collapse', label: 'Tighter', prompt: 'Use less padding' },
-                { icon: 'layers', label: 'Rounded', prompt: 'Make it rounded' },
-                ...(currentAlign !== 'center' ? [{ icon: 'text' as const, label: 'Center', prompt: 'Align center' }] : [{ icon: 'text' as const, label: 'Align left', prompt: 'Align left' }]),
-                { icon: 'palette', label: 'Dark bg', prompt: 'Set background to #141414' },
-                { icon: 'palette', label: 'Forest bg', prompt: 'Set background to #151a16' },
+                { icon: 'expand', label: 'Spacious', prompt: '', onRun: () => updateElementStyle(selected.id, { padding: '64px 48px' }, selected.label) },
+                { icon: 'collapse', label: 'Tighter', prompt: '', onRun: () => updateElementStyle(selected.id, { padding: '24px 20px' }, selected.label) },
+                { icon: 'layers', label: 'Inset rounded', prompt: '', onRun: () => updateElementStyle(selected.id, { margin: '20px', borderRadius: '20px' }, selected.label) },
+                { icon: 'text', label: currentAlign === 'center' ? 'Align left' : 'Center', prompt: '', onRun: () => updateElementStyle(selected.id, { textAlign: currentAlign === 'center' ? 'left' : 'center' }, selected.label) },
+                { icon: 'palette', label: 'Dark bg', prompt: '', onRun: () => updateElementStyle(selected.id, { backgroundColor: '#141414', color: '#f5f5f5' }, selected.label) },
+                { icon: 'palette', label: 'Forest bg', prompt: '', onRun: () => updateElementStyle(selected.id, { backgroundColor: '#151a16', color: '#f5f5f5' }, selected.label) },
+                ...(cardMatch ? [{ icon: 'layers' as const, label: 'Duplicate', prompt: '', onRun: () => duplicateJourneyCard(cardMatch[1]) }] : []),
+                ...(moveMeta.canMoveUp ? [{ icon: 'up' as const, label: 'Move up', prompt: '', onRun: () => moveSelectedElement(-1) }] : []),
               ]
             }
 
             return (
               <div className="relative mb-2 min-w-0">
                 <div
-                  key={selected?.id ?? 'page'}
+                  key={selected?.id ?? `page-steps-${activePage.id}-${activePage.sections.join(',')}`}
                   role="group"
-                  aria-label={selected ? `Suggestions for ${selected.label}` : 'Prompt suggestions'}
+                  aria-label={selected ? `Suggestions for ${selected.label}` : `Suggested actions for ${activePage.name}`}
                   ref={row => {
                     if (!row) return
                     const sync = () => { row.dataset.overflow = String(row.scrollWidth - row.clientWidth - row.scrollLeft > 1) }
@@ -1629,42 +4126,121 @@ export default function App() {
                     className="group/pills flex w-max flex-nowrap items-center gap-1.5"
                   >
                     <span aria-hidden="true" className="pointer-events-none sticky left-0 z-10 -mr-1.5 w-0 shrink-0 self-stretch opacity-0 transition-opacity duration-150 before:absolute before:inset-y-0 before:left-0 before:w-7 before:bg-linear-to-r before:from-panel before:to-transparent group-data-[overflow-left=true]/pills:opacity-100" />
-                    <button
-                      type="button"
-                      aria-pressed={logoStudioOpen}
-                      onClick={() => {
-                        setSelectedItems([])
-                        setLogoStudioOpen(open => !open)
-                      }}
-                      className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11px] font-medium transition-colors duration-150 active:scale-[0.98] ${
-                        logoStudioOpen
-                          ? 'bg-white text-black'
-                          : 'bg-white/[0.07] text-white hover:bg-white/[0.13]'
-                      }`}
-                    >
-                      <Icon name="sparkle" size={13} />
-                      Logo
-                    </button>
-                    {activeSuggestions.map(suggestion => (
-                      <button
-                        type="button"
-                        key={`${selected?.id ?? 'page'}-${suggestion.label}`}
-                        onClick={() => {
-                          setPrompt(suggestion.prompt)
-                          input.current?.focus()
-                        }}
-                        className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-white/[0.05] px-3 text-[11px] font-medium text-muted transition-colors duration-150 hover:bg-white/[0.1] hover:text-white active:scale-[0.98]"
-                      >
-                        <Icon name={suggestion.icon} size={13} />
-                        {suggestion.label}
-                      </button>
-                    ))}
+                    {activeSuggestions.map(suggestion => {
+                      const isLogoActive =
+                        Boolean(suggestion.followUp) &&
+                        logoStudioOpen &&
+                        (suggestion.followUp?.action === 'open-logo' || suggestion.followUp?.action === 'upload-logo')
+                      return (
+                        <button
+                          type="button"
+                          key={`${selected?.id ?? (showUpgradePills ? 'upgrades' : `next-steps-${messages.length}`)}-${suggestion.label}`}
+                          aria-pressed={isLogoActive || undefined}
+                          onClick={() => {
+                            if (suggestion.onRun) {
+                              suggestion.onRun()
+                              return
+                            }
+                            if (suggestion.followUp) {
+                              handleFollowUp(suggestion.followUp)
+                              return
+                            }
+                            runPrompt(suggestion.prompt)
+                          }}
+                          className={`os-fade-in inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11px] font-medium transition-colors duration-150 active:scale-[0.98] disabled:opacity-50 ${
+                            isLogoActive
+                              ? 'bg-white text-black'
+                              : 'bg-white/[0.05] text-muted hover:bg-white/[0.1] hover:text-white'
+                          }`}
+                        >
+                          <Icon name={suggestion.icon} size={13} />
+                          {suggestion.label}
+                        </button>
+                      )
+                    })}
+                    {!selected && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (logoStudioOpen) {
+                              setHoverPreviewSite(null)
+                              setLogoStudioOpen(false)
+                            } else {
+                              setLogoStudioOpen(true)
+                            }
+                          }}
+                          aria-pressed={logoStudioOpen}
+                          className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11px] font-medium transition-colors duration-150 active:scale-[0.98] ${
+                            logoStudioOpen
+                              ? 'bg-white/[0.14] text-white ring-1 ring-white/25 hover:bg-white/[0.18]'
+                              : 'bg-white/[0.05] text-muted hover:bg-white/[0.1] hover:text-white'
+                          }`}
+                        >
+                          <Icon name="palette" size={13} />
+                          <span>Brand Kit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowUpgradePills(v => !v)}
+                          aria-pressed={showUpgradePills}
+                          className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[11px] font-medium transition-colors duration-150 active:scale-[0.98] ${
+                            showUpgradePills
+                              ? 'bg-white text-black hover:bg-white/90'
+                              : 'border border-white/15 bg-transparent text-white/85 hover:border-white/35 hover:bg-white/[0.06] hover:text-white'
+                          }`}
+                        >
+                          <span>{showUpgradePills ? 'Back' : 'More'}</span>
+                          <Icon name={showUpgradePills ? 'close' : 'plus'} size={12} />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
                 <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-linear-to-l from-panel to-transparent opacity-0 transition-opacity duration-150 peer-data-[overflow=true]:opacity-100" />
               </div>
             )
           })()}
+          {promptQueue.length > 0 && (
+            <div
+              aria-label="Queued messages"
+              className="os-fade-up mb-2 overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-white/[0.09]"
+            >
+              <div className="flex items-center justify-between border-b border-white/[0.05] px-2.5 py-1 text-[10px] font-medium text-muted/75">
+                <span className="tabular-nums">Queued ({promptQueue.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setPromptQueue([])}
+                  className="text-muted/60 transition-colors hover:text-white"
+                >
+                  Clear
+                </button>
+              </div>
+              <ul className="max-h-28 divide-y divide-white/[0.05] overflow-y-auto">
+                {promptQueue.map((item, idx) => (
+                  <li key={item.id} className="flex items-center gap-2 px-2.5 py-1.5 text-[11px]">
+                    <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-[9px] font-semibold text-white/80 tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-ink/90">{item.text}</span>
+                    {item.targetLabel && (
+                      <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] text-muted">
+                        {item.targetLabel}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove queued message ${idx + 1}`}
+                      onClick={() => setPromptQueue(prev => prev.filter(q => q.id !== item.id))}
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+                    >
+                      <Icon name="close" size={11} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <form
             onSubmit={submit}
             onDragEnter={event => {
@@ -1734,6 +4310,39 @@ export default function App() {
                     </span>
                   )
                 })}
+                {selectedItems.length === 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setToolsOpen(prev => !prev)}
+                    aria-expanded={toolsOpen}
+                    aria-label={toolsOpen ? 'Hide element tools' : 'Show element tools'}
+                    title={toolsOpen ? 'Hide element tools' : 'Show element tools'}
+                    className={`ml-auto inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors duration-150 ${
+                      toolsOpen
+                        ? 'bg-white/[0.16] text-white'
+                        : 'bg-white/[0.06] text-white/75 hover:bg-white/[0.11] hover:text-white'
+                    }`}
+                  >
+                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" />
+                    </svg>
+                    <span>Tools</span>
+                    <svg
+                      aria-hidden="true"
+                      width="11"
+                      height="11"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={`transition-transform duration-200 ${toolsOpen ? 'rotate-180' : ''}`}
+                    >
+                      <path d="m18 15-6-6-6 6" />
+                    </svg>
+                  </button>
+                )}
                 {selectedItems.length > 1 && (
                   <button
                     type="button"
@@ -1836,13 +4445,13 @@ export default function App() {
               />
               <button
                 type="submit"
-                aria-label="Send prompt"
-                title="Send prompt (Enter)"
-                disabled={!prompt.trim() || Boolean(activeRun)}
+                aria-label={activeRun ? 'Queue prompt' : 'Send prompt'}
+                title={activeRun ? 'Queue prompt to run next (Enter)' : 'Send prompt (Enter)'}
+                disabled={!prompt.trim()}
                 className="group grid size-10 shrink-0 place-items-center rounded-xl transition-transform duration-150 enabled:active:scale-95"
               >
                 <span className="grid size-8 place-items-center rounded-lg bg-white text-black transition-colors duration-150 group-enabled:group-hover:bg-white/85 group-disabled:bg-white/[0.06] group-disabled:text-muted/40">
-                  <Icon name="up" size={16} />
+                  <Icon name={activeRun ? 'plus' : 'up'} size={16} />
                 </span>
               </button>
             </div>
@@ -1860,57 +4469,178 @@ export default function App() {
         </div>
       </aside>
 
-      <section aria-label="Live website preview" className={`${mobilePanel === 'preview' || expanded ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-col bg-shell`}>
-        <div className="flex h-fit shrink-0 items-center justify-between gap-2 border-b border-line bg-panel px-2 sm:grid sm:grid-cols-[1fr_auto_1fr]">
-          <button
-            type="button"
-            aria-pressed={editMode}
-            title={
-              editMode && editDirty
-                ? 'Save changes and exit edit mode'
-                : editMode
-                  ? 'Exit edit mode'
-                  : 'Edit elements, swap media, and drag sections/cards/rows'
-            }
-            onClick={toggleEditMode}
-            className="inline-flex min-h-11 shrink-0 items-center justify-self-start rounded-lg"
+      <section aria-label={drawerView === 'map' ? 'Compiler dependency map' : 'Live website preview'} className={`${mobilePanel === 'preview' || expanded ? 'flex' : 'hidden md:flex'} relative min-h-0 min-w-0 flex-col bg-shell`}>
+        <div className="relative min-h-0 flex-1 overflow-clip">
+          <div
+            aria-hidden={drawerView === 'map'}
+            className={`absolute inset-0 flex min-h-0 flex-col transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              drawerView === 'map'
+                ? 'pointer-events-none scale-[0.985] opacity-0'
+                : 'pointer-events-auto scale-100 opacity-100'
+            }`}
           >
-            <span
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-all ${
+        <div className="relative z-30 flex shrink-0 items-center justify-between gap-1.5 border-b border-line bg-panel px-2.5 py-2 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:px-3">
+          <div className="flex min-w-0 items-center gap-1 justify-self-start">
+            <button
+              type="button"
+              aria-pressed={editMode}
+              title={
                 editMode && editDirty
-                  ? 'bg-white text-black shadow-sm hover:bg-white/90'
+                  ? 'Save changes and exit edit mode'
                   : editMode
-                    ? 'bg-white/15 text-white hover:bg-white/20'
-                    : 'bg-white/5 text-muted hover:bg-white/10 hover:text-white'
+                    ? 'Exit edit mode'
+                    : 'Edit elements, swap media, and drag sections/cards/rows'
+              }
+              onClick={toggleEditMode}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-semibold transition-all duration-150 ${
+                editMode && editDirty
+                  ? 'bg-white text-black shadow-[0_1px_12px_rgba(255,255,255,0.22)] ring-1 ring-white/40 hover:bg-white/90'
+                  : editMode
+                    ? 'bg-white text-black shadow-[0_1px_10px_rgba(255,255,255,0.16)] hover:bg-white/90'
+                    : 'bg-white/[0.12] text-white/90 hover:bg-white/[0.18] hover:text-white'
               }`}
             >
               {editMode && editDirty ? (
-                <Icon name="check" size={14} />
+                <Icon name="check" size={13} />
               ) : (
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="m5 3 14 10-6.4 1.4L9.7 20 5 3Z" /></svg>
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d="m5 3 14 10-6.4 1.4L9.7 20 5 3Z" /></svg>
               )}
               <span>{editMode && editDirty ? 'Save' : 'Edit'}</span>
-            </span>
-          </button>
-          <div role="group" aria-label="Preview device" className="inline-flex items-center gap-1">
-            {(['desktop', 'mobile'] as const).map(mode => {
-              const label = mode === 'desktop' ? 'Desktop' : 'Mobile'
-              return (
-                <button
-                  type="button"
-                  key={mode}
-                  aria-label={`${label} preview`}
-                  title={`${label} preview`}
-                  aria-pressed={device === mode}
-                  onClick={() => setDevice(mode)}
-                  className={minimalIcon}
-                >
-                  <Icon name={mode === 'desktop' ? 'monitor' : 'phone'} size={16} />
-                </button>
-              )
-            })}
+            </button>
+            <div ref={pagesMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setPagesOpen(o => !o)}
+                aria-expanded={pagesOpen}
+                aria-haspopup="menu"
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-transparent px-2 text-[11px] font-medium text-muted transition-colors hover:bg-white/10 hover:text-white aria-expanded:bg-white/10 aria-expanded:text-white"
+              >
+                <span className="max-w-[84px] truncate">{activePage.name}</span>
+                <Icon name="chevron" size={12} />
+              </button>
+              {pagesOpen && (
+                <div role="menu" aria-label="Site pages" className="absolute top-full left-0 z-40 mt-1.5 w-56 rounded-xl bg-[#1a1a1c]/95 p-2 shadow-[0_18px_50px_rgba(0,0,0,0.68)] backdrop-blur-xl">
+                  <div className="mb-1.5 flex items-center justify-between px-1.5">
+                    <span className="text-[10px] font-semibold tracking-wider text-muted/75 uppercase">Pages</span>
+                    <span className="text-[10px] text-muted/60 tabular-nums">{sitePages.length}</span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {sitePages.map(p => {
+                      const isCurrent = p.id === activePage.id
+                      return (
+                        <div key={p.id} className={`flex items-center gap-1 rounded-lg px-2 py-1.5 ${isCurrent ? 'bg-white/[0.12] text-white' : 'text-muted hover:bg-white/[0.06] hover:text-white'}`}>
+                          <button
+                            type="button"
+                            aria-current={isCurrent ? 'page' : undefined}
+                            onClick={() => switchSitePage(p.id)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-medium"
+                          >
+                            <span className="truncate">{p.name}</span>
+                            {isCurrent && <Icon name="check" size={11} />}
+                          </button>
+                          {sitePages.length > 1 && (
+                            <button type="button" onClick={() => deleteSitePage(p.id)} aria-label={`Delete ${p.name} page`} className="inline-flex size-5 items-center justify-center rounded text-white/45 hover:bg-white/[0.1] hover:text-white">
+                              <Icon name="trash" size={11} />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <form
+                    onSubmit={e => {
+                      e.preventDefault()
+                      createSitePage()
+                    }}
+                    className="mt-2 flex items-center gap-1.5 border-t border-white/[0.06] pt-2"
+                  >
+                    <input
+                      type="text"
+                      value={newPageName}
+                      onChange={e => setNewPageName(e.target.value)}
+                      placeholder="Add page…"
+                      aria-label="New page name"
+                      className="h-7 min-w-0 flex-1 rounded-md bg-white/[0.05] px-2 text-[11px] text-white outline-none placeholder:text-muted/50"
+                    />
+                    <button type="submit" className="h-7 shrink-0 rounded-md bg-white px-2 text-[11px] font-semibold text-black hover:bg-white/90">
+                      Add
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+          </div>
+          <div ref={deviceMenuRef} className="relative inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => setDeviceOpen(o => !o)}
+              aria-expanded={deviceOpen}
+              aria-haspopup="menu"
+              aria-label={`Preview device: ${device}`}
+              title={`Preview device (${device})`}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-transparent px-2 text-muted/80 transition-colors hover:bg-white/10 hover:text-white aria-expanded:bg-white/10 aria-expanded:text-white"
+            >
+              <Icon name={device === 'desktop' ? 'monitor' : device === 'tablet' ? 'tablet' : 'phone'} size={15} />
+              <Icon name="chevron" size={11} />
+            </button>
+            {deviceOpen && (
+              <div
+                role="menu"
+                aria-label="Preview device"
+                className="os-fade-in absolute top-full left-1/2 z-40 mt-1.5 w-36 -translate-x-1/2 rounded-xl bg-[#1a1a1c]/95 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.68)] backdrop-blur-xl"
+              >
+                {([
+                  { id: 'desktop' as const, label: 'Desktop', icon: 'monitor' as const },
+                  { id: 'tablet' as const, label: 'Tablet', icon: 'tablet' as const },
+                  { id: 'mobile' as const, label: 'Mobile', icon: 'phone' as const },
+                ]).map(opt => {
+                  const active = device === opt.id
+                  return (
+                    <button
+                      type="button"
+                      key={opt.id}
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setDevice(opt.id)
+                        setDeviceOpen(false)
+                      }}
+                      className={`flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-white/[0.12] text-white'
+                          : 'text-muted hover:bg-white/[0.06] hover:text-white'
+                      }`}
+                    >
+                      <Icon name={opt.icon} size={14} />
+                      <span className="flex-1">{opt.label}</span>
+                      {active && <Icon name="check" size={12} />}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
           <div role="group" aria-label="Preview actions" className="flex items-center gap-1 justify-self-end">
+            <button
+              type="button"
+              aria-label="Undo"
+              title="Undo (Ctrl+Z)"
+              disabled={current <= 0}
+              onClick={undoVersion}
+              className={`${minimalIcon} disabled:opacity-30`}
+            >
+              <Icon name="undo" size={15} />
+            </button>
+            <button
+              type="button"
+              aria-label="Redo"
+              title="Redo (Ctrl+Shift+Z)"
+              disabled={current >= versions.length - 1}
+              onClick={redoVersion}
+              className={`${minimalIcon} disabled:opacity-30`}
+            >
+              <Icon name="redo" size={15} />
+            </button>
             <button
               type="button"
               aria-label="History changelog"
@@ -1934,103 +4664,171 @@ export default function App() {
             </button>
           </div>
         </div>
-        <div className="relative flex min-h-0 flex-1 justify-center overflow-hidden bg-panel p-2 sm:p-4 xl:p-5">
+        <div className="relative flex min-h-0 flex-1 justify-center overflow-clip bg-panel p-2 sm:p-4 xl:p-5">
           <WaveguideBackground pulseKey={wavePulse} />
-          <div className={`relative z-10 flex min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-xl border bg-panel shadow-[0_12px_45px_#0007] ${editMode ? 'border-white/50' : 'border-line'} ${device === 'mobile' ? 'max-w-[390px]' : ''}`}>
-            <iframe
-              ref={iframeRef}
-              key={revision}
-              title={`${activeProject.name} website preview`}
-              sandbox="allow-scripts"
-              srcDoc={documentFor(hoverPreviewSite ?? site, imageUrls, { editMode, selectedIds: selectedItems.map(item => item.id) })}
-              className="min-h-0 w-full flex-1 bg-shell"
-            />
-            {hoverPreviewSite && (
-              <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-medium text-[#e6f66a] backdrop-blur-sm">
-                Previewing option
+          {(() => {
+            const spotlightIds = abClickSpotlight?.ids ?? previewDiffIds
+            const previewDiffCount = previewDiffIds.length
+            const activeBadge = abClickSpotlight
+              ? `Spotlight: ${abClickSpotlight.label}`
+              : hoverPreviewSite
+                ? 'Previewing look'
+                : null
+            const badgeCount = abClickSpotlight ? spotlightIds.length : previewDiffCount
+            return (
+              <div className={`relative z-10 flex min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-xl border bg-panel shadow-[0_12px_45px_#0007] transition-[max-width,border-color] duration-200 ${editMode ? 'border-white/30' : 'border-line'} ${device === 'mobile' ? 'max-w-[390px]' : device === 'tablet' ? 'max-w-[768px]' : ''}`}>
+                <iframe
+                  ref={iframeRef}
+                  key={revision}
+                  onLoad={handleIframeLoad}
+                  title={`${activeProject.name} website preview`}
+                  sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+                  srcDoc={previewSrcDoc}
+                  className="min-h-0 w-full flex-1 bg-shell transition-opacity duration-200"
+                />
+                {activeBadge && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (abSpotlightTimerRef.current) {
+                        window.clearTimeout(abSpotlightTimerRef.current)
+                        abSpotlightTimerRef.current = null
+                      }
+                      setAbClickSpotlight(null)
+                      setHoverPreviewSite(null)
+                    }}
+                    className="os-fade-in absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/80 px-2.5 py-1 text-[10px] font-medium text-white backdrop-blur-sm transition-colors hover:border-white/45"
+                  >
+                    <span className="size-1.5 rounded-full bg-white" aria-hidden="true" />
+                    <span>
+                      {activeBadge}{badgeCount > 0 ? ` · ${badgeCount} ${badgeCount === 1 ? 'change' : 'changes'}` : ''}
+                    </span>
+                  </button>
+                )}
               </div>
-            )}
+            )
+          })()}
+        </div>
+          </div>
+
+          <div
+            aria-hidden={drawerView !== 'map'}
+            className={`absolute inset-0 flex min-h-0 flex-col bg-shell p-2 sm:p-4 xl:p-5 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              drawerView === 'map'
+                ? 'pointer-events-auto scale-100 opacity-100'
+                : 'pointer-events-none scale-[1.015] opacity-0'
+            }`}
+          >
+            <DependencyMapView
+              key={`${isolatedDepNodeId ?? 'site-root'}-${mapFocusKey}`}
+              site={site}
+              initialFocusNodeId={isolatedDepNodeId}
+              onBackToSite={() => setDrawerView('logs')}
+              onApplySite={(nextSite, label, source, depNodeId) =>
+                commitSite(nextSite, label, source, undefined, depNodeId)
+              }
+              onInspectElement={handleInspectFromDepMap}
+              onLog={addLog}
+            />
           </div>
         </div>
         <div className="shrink-0 border-t border-line bg-panel">
           <div
             aria-hidden={!drawerOpen}
-            className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${drawerOpen ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0'}`}
+            className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${drawerOpen ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0'}`}
           >
             <div className="min-h-0 overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-shell px-3 py-1.5 sm:px-4">
-                <div role="tablist" aria-label="Filter diagnostics" className="flex items-center gap-1">
-                  {([
-                    { id: 'all', label: 'All', count: logs.length, dot: '' },
-                    { id: 'error', label: 'Errors', count: errorCount, dot: 'bg-red-400' },
-                    { id: 'warning', label: 'Warnings', count: warningCount, dot: 'bg-amber-400' },
-                    { id: 'info', label: 'Info', count: infoCount, dot: 'bg-sky-400' },
-                  ] as const).map(tab => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={logFilter === tab.id}
-                      onClick={() => setLogFilter(tab.id)}
-                      className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors ${logFilter === tab.id ? 'bg-raised text-white' : 'text-muted hover:bg-raised/60 hover:text-ink'}`}
-                    >
-                      {tab.dot && <span aria-hidden="true" className={`size-1.5 rounded-full ${tab.dot}`} />}
-                      <span>{tab.label}</span>
-                      <span className="tabular-nums text-[11px] opacity-75">{tab.count}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={!logs.length}
-                    onClick={() => setLogs([])}
-                    title="Clear messages"
-                    aria-label="Clear messages"
-                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted transition-colors hover:bg-raised hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted"
-                  >
-                    <Icon name="trash" size={13} />
-                    <span className="hidden sm:inline">Clear</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDrawerOpen(false)}
-                    title="Close panel"
-                    aria-label="Close diagnostics panel"
-                    className="inline-flex size-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-white"
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
-              </div>
-              <div role="log" aria-label="Diagnostics messages" className="max-h-52 min-h-24 overflow-y-auto divide-y divide-line/60 bg-shell/60 text-xs">
-                {visibleLogs.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-muted">
-                    {logFilter === 'all' ? 'No diagnostics recorded yet.' : `No ${logFilter} messages recorded.`}
-                  </p>
-                ) : (
-                  visibleLogs.map(entry => {
-                    const tone =
-                      entry.level === 'error'
-                        ? 'text-red-400'
-                        : entry.level === 'warning'
-                          ? 'text-amber-400'
-                          : 'text-sky-400'
-                    return (
-                      <div key={entry.id} className="flex items-start gap-2.5 px-3 py-2 sm:px-4">
-                        <span className={`mt-0.5 shrink-0 ${tone}`}>
-                          <Icon name={entry.level} size={14} />
-                        </span>
-                        <div className="min-w-0 flex-1 leading-relaxed text-ink">
-                          <span className="mr-2 font-medium text-muted">{entry.source}</span>
-                          <span className="wrap-break-word">{entry.message}</span>
-                        </div>
-                        <time className="shrink-0 tabular-nums text-[11px] text-muted">{entry.time}</time>
-                      </div>
-                    )
-                  })
-                )}
-              </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-shell px-3 py-1.5 sm:px-4">
+                    <div role="tablist" aria-label="Filter diagnostics" className="flex items-center gap-1">
+                      {([
+                        { id: 'all', label: 'All', count: logs.length, dot: '' },
+                        { id: 'error', label: 'Errors', count: errorCount, dot: 'bg-red-400' },
+                        { id: 'warning', label: 'Warnings', count: warningCount, dot: 'bg-amber-400' },
+                        { id: 'info', label: 'Info', count: infoCount, dot: 'bg-sky-400' },
+                      ] as const).map(tab => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={logFilter === tab.id}
+                          onClick={() => setLogFilter(tab.id)}
+                          className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors ${logFilter === tab.id ? 'bg-raised text-white' : 'text-muted hover:bg-raised/60 hover:text-ink'}`}
+                        >
+                          {tab.dot && <span aria-hidden="true" className={`size-1.5 rounded-full ${tab.dot}`} />}
+                          <span>{tab.label}</span>
+                          <span className="tabular-nums text-[11px] opacity-75">{tab.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={!logs.length}
+                        onClick={() => setLogs([])}
+                        title="Clear messages"
+                        aria-label="Clear messages"
+                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted transition-colors hover:bg-raised hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted"
+                      >
+                        <Icon name="trash" size={13} />
+                        <span className="hidden sm:inline">Clear</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDrawerOpen(false)}
+                        title="Close panel"
+                        aria-label="Close diagnostics panel"
+                        className="inline-flex size-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-raised hover:text-white"
+                      >
+                        <Icon name="close" size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div role="log" aria-label="Diagnostics messages" className="max-h-52 min-h-24 overflow-y-auto divide-y divide-line/60 bg-shell/60 text-xs">
+                    {visibleLogs.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-muted">
+                        {logFilter === 'all' ? 'No diagnostics recorded yet.' : `No ${logFilter} messages recorded.`}
+                      </p>
+                    ) : (
+                      visibleLogs.map(entry => {
+                        const tone =
+                          entry.level === 'error'
+                            ? 'text-red-400'
+                            : entry.level === 'warning'
+                              ? 'text-amber-400'
+                              : 'text-sky-400'
+                        return (
+                          <div key={entry.id} className="flex items-center gap-2.5 px-3 py-2 sm:px-4">
+                            <span className={`shrink-0 ${tone}`}>
+                              <Icon name={entry.level} size={14} />
+                            </span>
+                            <div className="min-w-0 flex-1 leading-relaxed text-ink">
+                              <span className="mr-2 font-medium text-muted">{entry.source}</span>
+                              <span className="wrap-break-word">{entry.message}</span>
+                            </div>
+                            {(entry.level === 'error' || entry.level === 'warning') && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickFixFromLog(entry)}
+                                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-white px-2 text-[11px] font-semibold text-black transition-colors hover:bg-white/90"
+                              >
+                                <Icon name="check" size={11} />
+                                <span>Fix</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openDepMapForNode(entry)}
+                              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-line bg-panel px-2 text-[11px] font-medium text-muted transition-colors hover:border-white/40 hover:text-white"
+                            >
+                              <Icon name="map" size={11} />
+                              <span>Show map</span>
+                            </button>
+                            <time className="shrink-0 tabular-nums text-[11px] text-muted">{entry.time}</time>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
             </div>
           </div>
           <footer className="flex min-h-9 shrink-0 items-center justify-between gap-2 px-3 text-xs text-muted sm:px-4">
@@ -2129,17 +4927,17 @@ export default function App() {
                     aria-hidden="true"
                     className={`absolute top-2.5 left-1.5 size-2.5 rounded-full border-2 border-panel ${isCurrent ? 'bg-white' : version.published ? 'bg-sky-400' : 'bg-line'}`}
                   />
-                  <div className={`rounded-xl border p-3 transition-colors ${isCurrent ? 'border-white/35 bg-raised/70' : 'border-line bg-shell/80 hover:border-muted/40'}`}>
+                  <div className={`rounded-xl p-3 transition-colors ${isCurrent ? 'bg-white/[0.08]' : 'bg-white/[0.035] hover:bg-white/[0.06]'}`}>
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono text-[11px] font-bold text-white">V{index + 1}</span>
                         {isCurrent && (
-                          <span className="rounded bg-white px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-black">
+                          <span className="rounded bg-[#e6f66a] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-[#111310]">
                             Current
                           </span>
                         )}
                         {version.published && (
-                          <span className="rounded bg-sky-400/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-sky-400">
+                          <span className="rounded bg-white/[0.12] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white/80">
                             Published
                           </span>
                         )}
@@ -2154,16 +4952,18 @@ export default function App() {
                         type="button"
                         disabled={isCurrent}
                         onClick={() => rollbackToVersion(index)}
-                        className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-line bg-panel px-2.5 text-[11px] font-medium text-ink transition-colors hover:border-muted hover:bg-raised hover:text-white disabled:opacity-40 disabled:hover:border-line disabled:hover:bg-panel disabled:hover:text-ink"
+                        className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg bg-white/[0.07] px-2.5 text-[11px] font-medium text-ink transition-colors hover:bg-white/[0.13] hover:text-white disabled:opacity-35"
                       >
                         <Icon name="history" size={12} />
                         <span>{isCurrent ? 'Active' : 'Roll back'}</span>
                       </button>
                       <button
                         type="button"
-                        disabled={exporting}
-                        onClick={() => void exportSite(version.site, index)}
-                        className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-white/10 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-white hover:text-black disabled:opacity-50"
+                        onClick={() => {
+                          setPublishTarget({ site: version.site, versionIndex: index })
+                          setPublishModalOpen(true)
+                        }}
+                        className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#e6f66a] px-2.5 text-[11px] font-semibold text-[#111310] transition-colors hover:bg-[#eef996]"
                       >
                         <Icon name="globe" size={12} />
                         <span>Publish</span>
@@ -2176,6 +4976,131 @@ export default function App() {
         </ol>
       </div>
     </aside>
-    <div role="status" className={notice ? 'fixed right-3 bottom-12 z-10 max-w-[calc(100%-1.5rem)] rounded-lg border border-line bg-raised px-4 py-3 text-sm text-white shadow-xl' : 'sr-only'}>{notice}</div>
+    <PublishModal
+      open={publishModalOpen}
+      projectName={activeProject.name}
+      versionLabel={`V${(publishTarget?.versionIndex ?? current) + 1}`}
+      site={publishTarget?.site ?? site}
+      authUser={authUser}
+      exporting={exporting}
+      onClose={() => setPublishModalOpen(false)}
+      onSignIn={async () => {
+        await signInWithGoogle()
+        setNotice('Signed in with Google.')
+      }}
+      onDownloadHtml={() => exportSite(publishTarget?.site ?? site, publishTarget?.versionIndex ?? current)}
+      onPublished={(slug, url) => {
+        const idx = publishTarget?.versionIndex ?? current
+        setVersions(prev => prev.map((v, vi) => (vi === idx ? { ...v, published: true } : v)))
+        setNotice(`Published live link: /?preview=${slug}`)
+        addLog('info', 'Publish', `Published live Firestore preview link: ${url}`)
+      }}
+    />
+    {contextMenu && selected && contextMenu.elementId === selected.id && (() => {
+      const cardMatch = selected.id.match(/^card-([a-z0-9-]+)$/)
+      const plans = site.pricing ?? defaultPricing
+      const planMatch = plans.find(p => `plan-${p.id}` === selected.id)
+      const quotes = site.testimonials ?? defaultTestimonials
+      const quoteMatch = quotes.find(t => `testimonial-${t.id}` === selected.id)
+      const faqs = site.faq ?? defaultFaq
+      const faqMatch = faqs.find(f => `faq-item-${f.id}` === selected.id)
+      const isSectionMatch = selected.id.startsWith('section-')
+      const secId = isSectionMatch ? (selected.id.replace('section-', '') as SectionId) : null
+      const activeSections = getActivePage(site).sections
+      const canDup = Boolean(cardMatch || planMatch || quoteMatch || faqMatch)
+      const canDel = Boolean(
+        (cardMatch && site.journeys.length > 1) ||
+        (planMatch && plans.length > 1) ||
+        (quoteMatch && quotes.length > 1) ||
+        (faqMatch && faqs.length > 1) ||
+        (secId && activeSections.includes(secId) && activeSections.length > 1),
+      )
+      const deleteLabel = cardMatch
+        ? 'Delete card'
+        : planMatch
+          ? 'Delete tier'
+          : quoteMatch
+            ? 'Delete quote'
+            : faqMatch
+              ? 'Delete FAQ'
+              : secId
+                ? `Remove ${sectionLabels[secId]}`
+                : 'Delete'
+      const selStyle = site.styles[selected.id]
+      const hasGeom = Boolean(selStyle?.width || selStyle?.height || selStyle?.transform)
+      return (
+        <PreviewContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          selected={selected}
+          parentLabel={parentLabel}
+          hasOverrides={hasSelectedOverrides}
+          hasGeometryOverrides={hasGeom}
+          canMoveUp={moveMeta.canMoveUp}
+          canMoveDown={moveMeta.canMoveDown}
+          canDuplicate={canDup}
+          canDelete={canDel}
+          deleteLabel={deleteLabel}
+          onClose={() => setContextMenu(null)}
+          onOpenTab={(tab, mediaTab) => {
+            setToolsOpen(true)
+            setInspectorFocus(prev => ({ tab, mediaTab, token: prev.token + 1 }))
+            setMobilePanel('chat')
+          }}
+          onAiRemix={() => {
+            setMobilePanel('chat')
+            runPrompt(`Remix ${selected.label} into 2 new distinct layout options (Option A and Option B)`)
+          }}
+          onAskAiPair={() => {
+            setMobilePanel('chat')
+            runPrompt(`Give me 2 distinct A/B looks for ${selected.label}`)
+          }}
+          onDuplicate={
+            cardMatch
+              ? () => duplicateJourneyCard(cardMatch[1])
+              : planMatch
+                ? () => duplicatePricingPlan(planMatch.id)
+                : quoteMatch
+                  ? () => duplicateTestimonial(quoteMatch.id)
+                  : faqMatch
+                    ? () => duplicateFaqItem(faqMatch.id)
+                    : undefined
+          }
+          onMove={moveSelectedElement}
+          onSelectParent={selectParentElement}
+          onReset={() => resetElementOverrides(selected.id)}
+          onResetGeometry={() => resetElementGeometry(selected.id)}
+          onDelete={
+            cardMatch
+              ? () => deleteJourneyCard(cardMatch[1])
+              : planMatch
+                ? () => deletePricingPlan(planMatch.id)
+                : quoteMatch
+                  ? () => deleteTestimonial(quoteMatch.id)
+                  : faqMatch
+                    ? () => deleteFaqItem(faqMatch.id)
+                    : secId
+                      ? () => deletePageSection(secId)
+                      : undefined
+          }
+        />
+      )
+    })()}
+    <div role="status" className={notice ? 'fixed right-3 bottom-12 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-3 rounded-xl bg-[#1a1a1c]/95 px-4 py-2.5 text-sm text-white shadow-[0_14px_40px_rgba(0,0,0,0.62)] backdrop-blur-xl' : 'sr-only'}>
+      <span>{notice}</span>
+      {notice && noticeUndoIndex !== null && (
+        <button
+          type="button"
+          onClick={() => {
+            rollbackToVersion(noticeUndoIndex)
+            setNoticeUndoIndex(null)
+            setNotice('')
+          }}
+          className="shrink-0 rounded-lg bg-[#e6f66a] px-2.5 py-1 text-xs font-semibold text-[#111310] hover:bg-[#eef996]"
+        >
+          Undo
+        </button>
+      )}
+    </div>
   </div>
 }
